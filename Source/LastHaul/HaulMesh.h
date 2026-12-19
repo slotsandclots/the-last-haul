@@ -1,0 +1,99 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "ProceduralMeshComponent.h"
+#include "Materials/MaterialInterface.h"
+
+namespace Haul
+{
+using V=FVector;
+inline FLinearColor Paint(uint32 rgb)
+{
+    return FLinearColor::FromSRGBColor(FColor((rgb>>16)&255,(rgb>>8)&255,rgb&255));
+}
+// A material batch has one draw section. Build once, then move with the vehicle.
+struct FBatch
+{
+    TArray<V> P,N;
+    TArray<int32> I;
+    TArray<FLinearColor> C;
+    TArray<FVector2D> UV;
+    void Quad(V a,V b,V c,V d,uint32 col, float scale=300.f)
+    {
+        int n=P.Num();
+        V normal=V::CrossProduct(b-a,d-a).GetSafeNormal();
+        const double w=(b-a).Size()/scale, h=(d-a).Size()/scale;
+        FLinearColor color=Paint(col);
+        P.Append({a,b,c,d});
+        UV.Append({{0,0},{w,0},{w,h},{0,h}});
+        for(int j=0;j<4;j++){N.Add(normal); C.Add(color);}
+        I.Append({n,n+2,n+1,n,n+3,n+2});
+    }
+    void Box(V o,V size,uint32 col,FRotator rot=FRotator::ZeroRotator)
+    {
+        const FQuat q=rot.Quaternion();
+        V x=q.GetAxisX()*size.X*.5, y=q.GetAxisY()*size.Y*.5,z=q.GetAxisZ()*size.Z*.5;
+        auto face=[&](V a,V b,V c){
+            Quad(o+c-a-b,o+c+a-b,o+c+a+b,o+c-a+b,col);
+            Quad(o-c-a+b,o-c+a+b,o-c+a-b,o-c-a-b,col);
+        };
+        face(x,y,z);face(y,z,x);face(z,x,y);
+    }
+    void Beam(V a,V b,double width,double depth,uint32 col)
+    {
+        Box((a+b)*.5,V((b-a).Size(),width,depth),col,(b-a).Rotation());
+    }
+    // Tapered cylinders with independent end radii, in cm.
+    void Tube(V a,V b,double r,double t,uint32 col,int sides=12,bool cap=true)
+    {
+        V dir=(b-a).GetSafeNormal(),u,v;
+        dir.FindBestAxisVectors(u,v);
+        v=dir^u;
+        V old=u;
+        for(int j=1;j<=sides;j++){
+            const double ang=2*PI*j/sides;
+            V next=u*cos(ang)+v*sin(ang);
+            Quad(a+old*r,a+next*r,b+next*t,b+old*t,col);
+            if(cap){
+                Quad(a,a+next*r,a+next*r,a+old*r,col);
+                Quad(b,b+old*t,b+old*t,b+next*t,col);
+            }
+            old=next;
+        }
+    }
+    void Round(V a,V b,double radius,uint32 col,int sides=12)
+    {
+        Tube(a,b,radius,radius,col,sides);
+    }
+    UProceduralMeshComponent* Finish(AActor* owner,USceneComponent* parent,const TCHAR* mat=TEXT("/Game/Haul/M_Finish.M_Finish"),bool shadow=true)
+    {
+        auto* comp=NewObject<UProceduralMeshComponent>(owner);
+        comp->SetupAttachment(parent);
+        comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        comp->SetCastShadow(shadow);
+        comp->SetCanEverAffectNavigation(false);
+        comp->CreateMeshSection_LinearColor(0,P,I,N,UV,C,{},false,false);
+        auto* material=LoadObject<UMaterialInterface>(nullptr,mat);
+        if(!material) UE_LOG(LogTemp,Error,TEXT("Missing material %s"),mat);
+        comp->SetMaterial(0,material);
+        comp->RegisterComponent();
+        *this=FBatch();
+        return comp;
+    }
+};
+constexpr double First=-12500,Last=79500,Radius=7000;
+inline double Elevation(double x)
+{
+    // One smooth hill, 7.4 m high. No discontinuities at either end.
+    const double u=FMath::Clamp((x-15000.)/39500.,0.,1.);
+    return 370.*(1.-cos(2.*PI*u));
+}
+inline double RoadDistance(double x,double y)
+{
+    return fabs(hypot(x-FMath::Clamp(x,First,Last),y+Radius)-Radius);
+}
+inline bool Pavement(V p)
+{
+    return RoadDistance(p.X,p.Y)<435 || (p.X>-9600 && p.X<8700 && p.Y>=0 && p.Y<5250);
+}
+}
+
