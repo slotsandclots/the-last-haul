@@ -39,7 +39,7 @@ AHaulDriver::AHaulDriver()
     for(auto* view : {SideView.Get(), PassengerView.Get()}){
         view->SetupAttachment(RootComponent);
         int sign=view==SideView.Get()?-1:1;
-        view->SetRelativeLocationAndRotation(V(51,sign*151.,254),FRotator(-11,sign*175.,0));
+        view->SetRelativeLocationAndRotation(V(51,sign*151.,254),FRotator(-8,sign*176.5,0));
         view->FOVAngle=38;
         view->bCaptureEveryFrame=false;
         view->bCaptureOnMovement=false;
@@ -59,6 +59,7 @@ void AHaulDriver::BeginPlay()
     CheckKeys=FParse::Param(FCommandLine::Get(),TEXT("HaulKeys"));
     MakeRange();
     MakeRig();
+    MakeTrailer();
     ResetRig();
     if(!FParse::Param(FCommandLine::Get(),TEXT("nullrhi"))){
         for(int sign:{-1,1}){
@@ -91,12 +92,13 @@ void AHaulDriver::BeginPlay()
         pc->SetInputMode(FInputModeGameOnly());
         pc->bShowMouseCursor=false;
     }
-    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven tractor trial"));
+    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven-Riverton Milestone 1"));
 }
 
 void AHaulDriver::EndPlay(const EEndPlayReason::Type reason)
 {
     EngineAudio->Stop();
+    if(IsValid(Trailer)) Trailer->Destroy();
     if(IsValid(Range)) Range->Destroy();
     Super::EndPlay(reason);
 }
@@ -107,59 +109,162 @@ void AHaulDriver::ResetRig()
     Rear=V(-323,204,0);
     Speed=Heading=Steer=ShiftTime=Pan=Tilt=Distance=BodyPitch=BodyRoll=WheelAngle=Remainder=Shake=0;
     Reverse=Parked=false; Ignition=true; Gear=1; Rpm=625;
+    TrailerAttached=true;
+    TrailerPos=Rear;
+    TrailerHeading=TrailerPitch=TrailerWheelAngle=DoorTimer=ArticulationDeg=0;
+    JackknifeWarning=false;
+    CurrentGrossKg=TrailerLoaded?32210.:14970.;
+    CurrentSurface=SurfaceAt(V(0,204,0));
     SetActorLocationAndRotation(V(0,204,0),FRotator::ZeroRotator);
+    UpdateTrailerVisuals(0);
     UpdateView(0);
 }
 
-// Rear bogie bicycle model in SI units, converted to Unreal cm only at the road.
+void AHaulDriver::ToggleLoad()
+{
+    if(fabs(Speed)>=.25){
+        Message(TEXT("Stop first to load or unload"));
+        return;
+    }
+    if(!TrailerAttached){
+        Message(TEXT("Couple the trailer first to load or unload"));
+        return;
+    }
+    TrailerLoaded=!TrailerLoaded;
+    DoorTimer=2.0;
+    CurrentGrossKg=TrailerLoaded?32210.:14970.;
+    Message(TrailerLoaded
+        ? TEXT("Loaded   /   38,000 lb crated parts (71,000 lb gross)")
+        : TEXT("Empty dry van   /   33,000 lb gross"));
+}
+
+void AHaulDriver::ToggleHitch()
+{
+    if(fabs(Speed)>=.25){
+        Message(TEXT("Stop first to hitch or unhitch"));
+        return;
+    }
+    if(TrailerAttached){
+        TrailerAttached=false;
+        ArticulationDeg=0;
+        JackknifeWarning=false;
+        CurrentGrossKg=8620.;
+        Hiss=1.;
+        Message(TEXT("Trailer unhitched   /   tractor only"));
+        return;
+    }
+    const double dist=FVector2D::Distance(FVector2D(Rear),FVector2D(TrailerPos));
+    const double yawDiff=fabs(FMath::UnwindRadians(Heading-TrailerHeading));
+    if(dist<280. && yawDiff<FMath::DegreesToRadians(35.)){
+        TrailerPos=Rear;
+        TrailerAttached=true;
+        TrailerPitch=atan2(Elevation(TrailerPos.X)-Elevation(TrailerPos.X-1120.*cos(TrailerHeading)),1120.);
+        ArticulationDeg=FMath::RadiansToDegrees(FMath::UnwindRadians(Heading-TrailerHeading));
+        JackknifeWarning=fabs(ArticulationDeg)>58.;
+        CurrentGrossKg=TrailerLoaded?32210.:14970.;
+        Hiss=1.;
+        Message(TEXT("Trailer coupled"));
+    }else{
+        Message(TEXT("Back under kingpin and align within 35 deg to couple"));
+    }
+}
+
+// Rear bogie bicycle model + articulated 48-ft dry van (L_t = 11.20 m) in SI units.
 // Drive force is capped by traction at launch and available power once moving.
 void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
 {
     const double v=fabs(Speed);
-    const bool asphalt=Pavement(GetActorLocation());
-    const double lock=FMath::Min(.655,atan(5.55*(asphalt?3.45:2.1)/FMath::Max(1.,v*v)));
+    const V dir(cos(Heading),sin(Heading),0);
+    CurrentSurface=SurfaceAt(Rear+dir*323.);
+    const bool asphalt=CurrentSurface==ESurface::Asphalt || CurrentSurface==ESurface::BridgeSeam;
+    const bool gravel=CurrentSurface==ESurface::Gravel;
+    const double mass=TrailerAttached?(TrailerLoaded?32210.:14970.):8620.;
+    CurrentGrossKg=mass;
+    const double latGrip=asphalt?3.45:(gravel?2.65:2.1);
+    const double lock=FMath::Min(.655,atan(5.55*latGrip/FMath::Max(1.,v*v)));
     Steer=FMath::FInterpConstantTo(Steer,lock*turn,dt,(fabs(turn)>.01?.79:1.12)*(.28+lock));
+    const double slope=(Elevation(Rear.X+555*dir.X)-Elevation(Rear.X))/555.;
     constexpr double ratios[]={0,13.0,8.1,5.25,3.43,2.29,1.55,1.08,.81};
     const double shaft=v*3.75*60/(2.*PI*.52);
     ShiftTime=FMath::Max(0.,ShiftTime-dt);
+    const double downRpm=(gas>.5 && slope>.025)?1100.:975.;
     if(!Reverse && Ignition && ShiftTime<=0){
         if(Gear<8 && shaft*ratios[Gear]>1780){++Gear;ShiftTime=.36;}
-        else if(Gear>1 && shaft*ratios[Gear]<975){--Gear;ShiftTime=.23;}
+        else if(Gear>1 && shaft*ratios[Gear]<downRpm){--Gear;ShiftTime=.23;}
     }
     const double ratio=Reverse?10.:ratios[Gear];
     if(!Ignition || Parked || brake>.08) gas=0;
     const double target=Ignition?FMath::Clamp(FMath::Max(625.+gas*505.,shaft*ratio),625.,2150.):0.;
     Rpm=FMath::FInterpTo(Rpm,target,dt,7.);
     const double limit=Reverse?4.2:30.5;
-    const double torque=1460.*FMath::Clamp(1.-fabs(Rpm-1350)*.00038,.62,1.);
-    const double drive=gas*FMath::Min(asphalt?17500.:11300.,torque*ratio*3.75*.86/.52)
+    const double torque=1680.*FMath::Clamp(1.-fabs(Rpm-1350)*.00038,.62,1.);
+    const double baseTraction=TrailerAttached?(TrailerLoaded?35000.:26500.):17500.;
+    const double surfaceTraction=asphalt?1.:(gravel?.72:.62);
+    const double drive=gas*FMath::Min(baseTraction*surfaceTraction,torque*ratio*3.75*.86/.52)
         *FMath::Clamp((limit-v)*1.2,0.,1.)*(ShiftTime>.04?.08:1.);
-    V dir(cos(Heading),sin(Heading),0);
-    const double slope=(Elevation(Rear.X+555*dir.X)-Elevation(Rear.X))/555.;
-    constexpr double mass=8620.;
-    const double drag=3.9*v*v/mass+(asphalt?.098:.54)+((Ignition && gas<.01)?.19:0.);
+    const double aeroArea=TrailerAttached?5.2:3.9;
+    const double rollRes=asphalt?.098:(gravel?.36:.54);
+    const double engBrake=(Ignition && gas<.01)?(.19*8620./mass):0.;
+    const double drag=aeroArea*v*v/mass+rollRes+engBrake;
+    const double baseBrake=TrailerAttached?(TrailerLoaded?3.40:4.55):5.15;
+    const double brakeDecel=baseBrake*(asphalt?1.:(gravel?.72:.63));
     double pending=Speed+dt*(drive*(Reverse?-1:1)/mass-9.81*slope);
-    const double loss=dt*(drag+FMath::Max(brake*(asphalt?5.15:3.25),Parked?6.:0.));
+    const double loss=dt*(drag+FMath::Max(brake*brakeDecel,Parked?6.:0.));
     pending=FMath::Sign(pending)*FMath::Max(0.,fabs(pending)-loss);
     if(fabs(pending)<.024 && gas==0 && fabs(slope)<.014) pending=0;
     double accel=(pending-Speed)/dt;
     Speed=pending;
+    if(CurrentSurface==ESurface::BridgeSeam && v>2.){
+        Shake=FMath::Max(Shake,.22*FMath::Min(v/10.,1.));
+    }
     const double yawRate=Speed*tan(Steer)/5.55;
     const double nextHeading=Heading+yawRate*dt;
     const V ahead(cos(nextHeading),sin(nextHeading),0);
     const V next=Rear+(dir+ahead)*50.*Speed*dt;
-    bool hit=false;
-    // Overlapping discs cover bumper to rear frame. Only solid scenery blocks the rig.
-    for(int i=0;i<5 && !hit;i++){
-        V p=next+ahead*(i*169.-107.);
+    double nextTrailerHeading=TrailerHeading;
+    double phi=0.,nextPhi=0.;
+    bool jackknifeStop=false;
+    if(TrailerAttached){
+        phi=FMath::UnwindRadians(Heading-TrailerHeading);
+        const double trailerYawRate=Speed*sin(phi)/11.20;
+        nextTrailerHeading=TrailerHeading+trailerYawRate*dt;
+        nextPhi=FMath::UnwindRadians(nextHeading-nextTrailerHeading);
+        JackknifeWarning=fabs(nextPhi)>FMath::DegreesToRadians(58.);
+        if(fabs(nextPhi)>FMath::DegreesToRadians(78.) && Speed<0 && fabs(nextPhi)>=fabs(phi)){
+            jackknifeStop=true;
+        }
+    }else{
+        JackknifeWarning=false;
+    }
+    auto checkDisc=[&](V p,double rad){
         const double endX=p.X-FMath::Clamp(p.X,First,Last);
-        if(endX!=0 && hypot(endX,p.Y+Radius)>7440)hit=true;
-        if(RoadDistance(p.X,p.Y)>1850 && !(p.X>-9900 && p.X<9000 && p.Y>0 && p.Y<5500)) hit=true;
-        if(!hit) for(const auto& bounds:Obstacles){
-            if(bounds.ComputeSquaredDistanceToPoint(FVector2D(p.X,p.Y))<121*121){hit=true;break;}
+        if(endX!=0 && hypot(endX,p.Y+Radius)>7440) return true;
+        const bool inMillhaven=p.X>-9900 && p.X<9000 && p.Y>0 && p.Y<5500;
+        const bool inRiverton=p.X>55600 && p.X<67400 && p.Y<-2*Radius && p.Y>-2*Radius-5800;
+        if(RoadDistance(p.X,p.Y)>1850 && !inMillhaven && !inRiverton) return true;
+        const double radSq=rad*rad;
+        for(const auto& bounds:Obstacles){
+            if(bounds.ComputeSquaredDistanceToPoint(FVector2D(p.X,p.Y))<radSq) return true;
+        }
+        return false;
+    };
+    bool hit=false;
+    if(!jackknifeStop){
+        // Overlapping discs cover tractor bumper to rear frame, plus 6 discs along the 48-ft trailer.
+        for(int i=0;i<5 && !hit;i++){
+            if(checkDisc(next+ahead*(i*169.-107.),121.)) hit=true;
+        }
+        if(!hit && TrailerAttached){
+            const V trailerAhead(cos(nextTrailerHeading),sin(nextTrailerHeading),0);
+            for(int i=0;i<6 && !hit;i++){
+                if(checkDisc(next-trailerAhead*(i*250.-30.),126.)) hit=true;
+            }
         }
     }
-    if(hit){
+    if(jackknifeStop){
+        Speed=0;
+        Message(TEXT("Jackknife limit   /   pull forward to straighten"));
+    }else if(hit){
         if(v>.5) Shake=.6;
         Speed=0;
         Message(TEXT("Obstruction   /   back away or press R to reset"));
@@ -167,6 +272,15 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
         Rear=next; Heading=nextHeading;
         Distance+=fabs(Speed)*dt;
         WheelAngle+=Speed/.52*dt;
+        if(TrailerAttached){
+            TrailerPos=next;
+            TrailerHeading=nextTrailerHeading;
+            TrailerWheelAngle+=Speed*cos(phi)/.52*dt;
+            TrailerPitch=atan2(Elevation(TrailerPos.X)-Elevation(TrailerPos.X-1120.*cos(TrailerHeading)),1120.);
+            ArticulationDeg=FMath::RadiansToDegrees(FMath::UnwindRadians(Heading-TrailerHeading));
+        }else{
+            ArticulationDeg=0;
+        }
     }
     BodyPitch=FMath::FInterpTo(BodyPitch,accel*.17,dt,5.);
     BodyRoll=FMath::FInterpTo(BodyRoll,-yawRate*Speed*.62,dt,5.);
@@ -181,15 +295,19 @@ void AHaulDriver::UpdateView(double dt)
     V loc=Rear+dir*323.;
     loc.Z=rearZ+323.*tan(pitch);
     SetActorLocationAndRotation(loc,FRotator(FMath::RadiansToDegrees(pitch),FMath::RadiansToDegrees(Heading),0));
+    UpdateTrailerVisuals(dt);
     for(int j=0;j<Wheels.Num();j++)
         Wheels[j]->SetRelativeRotation(FRotator(-FMath::RadiansToDegrees(WheelAngle),j<2?FMath::RadiansToDegrees(Steer):0.,0));
     Steering->SetRelativeRotation(FRotator(-27,0,Steer*920));
     SpeedNeedle->SetRelativeRotation(FRotator(0,0,-124+fabs(Speed)*2.23694*3.05));
     RevNeedle->SetRelativeRotation(FRotator(0,0,-124+Rpm*.1));
-    double rumble=(Pavement(loc)?.15:.95)*FMath::Min(fabs(Speed)/7.,1.)*sin(Distance*2.1);
+    const double surfaceRumble=CurrentSurface==ESurface::Gravel?.55:(CurrentSurface==ESurface::Dirt?.95:.15);
+    double rumble=surfaceRumble*FMath::Min(fabs(Speed)/7.,1.)*sin(Distance*2.1);
     if(Outside){
         FRotator orbit(-15+Tilt,Pan,0);
-        Camera->SetRelativeLocationAndRotation(V(-35,0,147)-orbit.Vector()*1340,orbit);
+        const V pivot=TrailerAttached?V(-540,0,180):V(-35,0,147);
+        const double arm=TrailerAttached?1950.:1340.;
+        Camera->SetRelativeLocationAndRotation(pivot-orbit.Vector()*arm,orbit);
         Camera->SetFieldOfView(72);
     }else{
         Camera->SetRelativeLocationAndRotation(V(-55,-54,254+rumble+Shake*3.),FRotator(-7+Tilt+BodyPitch,Pan,BodyRoll));
@@ -208,17 +326,22 @@ void AHaulDriver::UpdateSound(double gas,double brake)
     // Six cylinders, four-stroke. Synthesize harmonics continuously across audio blocks.
     int count=(4800-Diesel->GetAvailableAudioByteCount())/2;
     if(count<128)return;
+    const double massLoad=FMath::Clamp((CurrentGrossKg-8620.)/23590.,0.,1.);
+    const double targetLoad=gas*(1.+.38*massLoad);
+    const double lowHarm=.20+.14*massLoad;
+    const double gritGain=CurrentSurface==ESurface::Gravel?.018:(CurrentSurface==ESurface::Dirt?.012:.006);
+    const double gravelNoise=CurrentSurface==ESurface::Gravel?.0045:0.;
     TArray<int16> pcm;pcm.SetNumUninitialized(count);
     for(int i=0;i<count;i++){
         SoundRPM+=(Rpm-SoundRPM)*.0012;
-        SmoothedLoad+=(gas-SmoothedLoad)*.0006;
+        SmoothedLoad+=(targetLoad-SmoothedLoad)*.0006;
         Phase=fmod(Phase+2*PI*SoundRPM/60./24000.,4*PI);
         double noise=Noise.FRand()*2.-1.;
         Wind+=(noise-Wind)*.12;
-        double motor=(sin(Phase*3)+.39*sin(Phase*6)+.26*sin(Phase*9)+.13*sin(Phase*12)+.20*sin(Phase*1.5))
+        double motor=(sin(Phase*3)+.39*sin(Phase*6)+.26*sin(Phase*9)+.13*sin(Phase*12)+lowHarm*sin(Phase*1.5))
             *(.75+.15*cos(Phase*.5)+.1*Wind);
         double output=motor*(.13+.13*SmoothedLoad)*FMath::Min(1.,SoundRPM/600.)+
-            Wind*fabs(Speed)*.006+noise*.072*Hiss;
+            Wind*fabs(Speed)*gritGain+noise*fabs(Speed)*gravelNoise+noise*.072*Hiss;
         Hiss*=.99966;
         pcm[i]=(int16)(FMath::Clamp(output,-.97,.97)*32767);
     }
@@ -252,6 +375,8 @@ void AHaulDriver::Tick(float dt)
         Parked=!Parked; Hiss=1.;
         Message(Parked?TEXT("Parking brake set"):TEXT("Parking brake released"));
     }
+    if(press(EKeys::L)||press(EKeys::Gamepad_DPad_Up)) ToggleLoad();
+    if(press(EKeys::T)||press(EKeys::Gamepad_DPad_Down)) ToggleHitch();
     if(press(EKeys::I)){
         if(fabs(Speed)<.25){Ignition=!Ignition;Message(Ignition?TEXT("Engine started"):TEXT("Engine off   /   I to start"));}
         else Message(TEXT("Stop first to turn off the engine"));
@@ -311,29 +436,172 @@ void AHaulDriver::TestDrive()
         Parked=true;
         for(int k=0;k<120;k++)Advance(1./120.,1,0,0);
         ok &= Speed==0 && Distance==0;
-        ok &= TestCircuit();
+        ok &= TestLoadComparison();
+        const bool emptyCircuitOK=TestCircuit(false);
+        const bool loadedCircuitOK=TestCircuit(true);
+        const bool circuitOK=emptyCircuitOK && loadedCircuitOK;
+        UE_LOG(LogTemp,Display,TEXT("HAUL_CIRCUIT %s empty=%d loaded=%d"),circuitOK?TEXT("PASS"):TEXT("FAIL"),emptyCircuitOK?1:0,loadedCircuitOK?1:0);
+        ok &= circuitOK;
         UE_LOG(LogTemp,Display,TEXT("HAUL_TEST %s peak %.1f mph brake reverse steer reset hold"),ok?TEXT("PASS"):TEXT("FAIL"),peak*2.23694);
+        TrailerLoaded=false;
         ResetRig();
+        NoticeTime=0;
         Outside=true;Pan=-29;
     }
     if(Frame==870)snap(TEXT("Chase"));
     if(Frame==874){ResetRig();Outside=false;Pan=61;}
     if(Frame==912)snap(TEXT("Passenger"));
-    if(Frame==915){Pan=0;Rear.X=72500;Speed=9;Gear=5;Rpm=1420;}
+    if(Frame==915){
+        Pan=0;Rear=V(72500,204,0);TrailerPos=Rear;Heading=TrailerHeading=TrailerPitch=0;
+        Speed=9;Gear=5;Rpm=1420;
+    }
     if(Frame==957)snap(TEXT("Bend"));
-    if(Frame==963)FPlatformMisc::RequestExit(false);
+    if(Frame==960){
+        TrailerLoaded=true;
+        ResetRig();
+        DoorTimer=1.0;
+        Outside=true;Pan=-20;Tilt=10;
+    }
+    if(Frame>960 && Frame<=985) DoorTimer=1.0;
+    if(Frame==985)snap(TEXT("TrailerLoaded"));
+    if(Frame==995)FPlatformMisc::RequestExit(false);
     UpdateView(1./60.);
+}
+
+bool AHaulDriver::TestLoadComparison()
+{
+    double time0to30[3]={99,99,99};
+    double climbMinMph[3]={0,0,0};
+    int climbMinGear[3]={8,8,8};
+    bool crested[3]={false,false,false};
+    double stopDistM[3]={0,0,0};
+    const double target30=30./2.23694;
+    const double speed35=35./2.23694;
+    constexpr double dt=1./120.;
+
+    auto setup=[&](int cfg,V pos,double initSpeed,int initGear,double initRpm){
+        TrailerLoaded=(cfg==2);
+        ResetRig();
+        TrailerAttached=(cfg>0);
+        CurrentGrossKg=TrailerAttached?(TrailerLoaded?32210.:14970.):8620.;
+        Rear=pos;
+        TrailerPos=pos;
+        Heading=TrailerHeading=TrailerPitch=ArticulationDeg=0;
+        Speed=initSpeed;
+        Gear=initGear;
+        Rpm=initRpm;
+        Distance=0;
+        UpdateTrailerVisuals(0);
+        UpdateView(0);
+    };
+
+    for(int c=0;c<3;c++){
+        // 1. Flat 0-30 mph acceleration
+        setup(c,V(-11000,204,0),0.,1,625.);
+        for(int i=1;i<=5400;i++){
+            Advance(dt,1.,0.,0.);
+            if(Speed>=target30){time0to30[c]=i*dt;break;}
+        }
+        // 2. 6% grade climb from 30 mph approach to hill crest (X = 34750)
+        setup(c,V(12000,204,0),target30,6,1430.);
+        double minV=Speed;
+        int minG=Gear;
+        for(int i=0;i<5400 && Rear.X<34750.;i++){
+            Advance(dt,1.,0.,0.);
+            if(Rear.X>=15000.){
+                minV=FMath::Min(minV,Speed);
+                minG=FMath::Min(minG,Gear);
+            }
+        }
+        crested[c]=Rear.X>=34750.;
+        climbMinMph[c]=minV*2.23694;
+        climbMinGear[c]=minG;
+        // 3. Flat 35 mph emergency stop
+        setup(c,V(-10000,204,0),speed35,6,1670.);
+        for(int i=0;i<2400 && Speed>.01;i++){
+            Advance(dt,0.,1.,0.);
+        }
+        stopDistM[c]=Distance;
+    }
+
+    // 4. Parking brake hold on steepest 6% grade while fully loaded
+    setup(2,V(24875,204,0),0.,1,625.);
+    Parked=true;
+    for(int i=0;i<240;i++) Advance(dt,0.,0.,0.);
+    for(int i=0;i<120;i++) Advance(dt,1.,0.,0.);
+    const bool gradeHoldOK=(Speed==0 && Distance==0 && FVector2D::Distance(FVector2D(Rear),FVector2D(24875,204))<.01);
+
+    const bool weightOK=
+        time0to30[2]>time0to30[1] && time0to30[1]>time0to30[0] &&
+        time0to30[2]<40. && time0to30[0]>3. &&
+        stopDistM[2]>stopDistM[1] && stopDistM[1]>stopDistM[0] &&
+        crested[0] && crested[1] && crested[2] &&
+        climbMinGear[2]<=climbMinGear[1] && climbMinMph[2]<climbMinMph[1] &&
+        gradeHoldOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_WEIGHT %s 0-30s[bob=%.2f empty=%.2f load=%.2f] climbMph[bob=%.1f/G%d empty=%.1f/G%d load=%.1f/G%d] stop35m[bob=%.1f empty=%.1f load=%.1f] gradeHold=%d"),
+        weightOK?TEXT("PASS"):TEXT("FAIL"),
+        time0to30[0],time0to30[1],time0to30[2],
+        climbMinMph[0],climbMinGear[0],climbMinMph[1],climbMinGear[1],climbMinMph[2],climbMinGear[2],
+        stopDistM[0],stopDistM[1],stopDistM[2],gradeHoldOK?1:0);
+
+    // 5. Trailer articulation, off-tracking, reverse backing, jackknife guard, reset, and surfaces
+    setup(1,V(2000,2200,0),0.,1,625.);
+    for(int i=0;i<420;i++) Advance(dt,.7,0.,.6);
+    const double turnArtDeg=fabs(ArticulationDeg);
+    const bool turnOK=turnArtDeg>4. && TrailerHeading>.05 && Heading>TrailerHeading;
+
+    setup(1,V(2000,2200,0),0.,1,625.);
+    Reverse=true;
+    for(int i=0;i<300;i++) Advance(dt,.6,0.,.35);
+    const double revArtDeg=fabs(ArticulationDeg);
+    const bool revOK=Speed<-.5 && revArtDeg>2. && revArtDeg<80. && FMath::IsFinite(TrailerPos.X) && FMath::IsFinite(TrailerHeading);
+
+    double maxArtDeg=revArtDeg;
+    bool sawWarn=JackknifeWarning;
+    for(int i=0;i<1440;i++){
+        Advance(dt,1.,0.,1.);
+        maxArtDeg=FMath::Max(maxArtDeg,fabs(ArticulationDeg));
+        sawWarn|=JackknifeWarning;
+    }
+    const bool jackknifeOK=maxArtDeg<=79.5 && sawWarn && FMath::IsFinite(TrailerHeading);
+
+    ResetRig();
+    const bool resetOK=
+        FVector2D::Distance(FVector2D(Rear),FVector2D(-323,204))<.1 &&
+        FVector2D::Distance(FVector2D(TrailerPos),FVector2D(Rear))<.1 &&
+        TrailerAttached && fabs(TrailerHeading)<1e-4 && fabs(ArticulationDeg)<1e-4 && !JackknifeWarning;
+
+    const bool surfaceOK=SurfaceAt(V(60000,-15000,0))==ESurface::Gravel && SurfaceAt(V(68200,-14000,0))==ESurface::BridgeSeam;
+    setup(1,V(67700,-14204,0),10.,5,1550.);
+    double seamShake=0.;
+    for(int i=0;i<60;i++){
+        Advance(dt,.5,0.,0.);
+        seamShake=FMath::Max(seamShake,Shake);
+    }
+    const bool seamOK=surfaceOK && seamShake>.10;
+
+    const bool trailerOK=turnOK && revOK && jackknifeOK && resetOK && seamOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_TRAILER %s turnDeg=%.1f revDeg=%.1f maxArtDeg=%.1f reset=%d seamShake=%.2f"),
+        trailerOK?TEXT("PASS"):TEXT("FAIL"),turnArtDeg,revArtDeg,maxArtDeg,resetOK?1:0,seamShake);
+
+    TrailerLoaded=false;
+    ResetRig();
+    return weightOK && trailerOK;
 }
 
 // Follow the right lane by aiming 10 m ahead at 20 mph. This uses the same
 // steering rate, traction, obstructions and brakes as the real driver.
-bool AHaulDriver::TestCircuit()
+bool AHaulDriver::TestCircuit(bool loaded)
 {
+    TrailerLoaded=loaded;
     ResetRig();
     constexpr double r=Radius+204, length=Last-First;
     const double circuit=2*length+2*PI*r;
-    double worst=0;
-    for(int i=0;i<39500 && Distance*100<circuit;i++){
+    double worst=0,maxArtic=0;
+    bool hitAny=false;
+    for(int i=0;i<46000 && Distance*100<circuit;i++){
         double s=fmod(Distance*100-First-323+1000,circuit);
         V aim;
         if(s<length)aim=V(First+s,204,0);
@@ -343,12 +611,16 @@ bool AHaulDriver::TestCircuit()
         const V diff=aim-Rear;
         double requested=atan(1110.*(-sin(Heading)*diff.X+cos(Heading)*diff.Y)/FMath::Max(1.,diff.SizeSquared()));
         double available=FMath::Min(.655,atan(5.55*3.45/FMath::Max(1.,Speed*Speed)));
+        const double prevSpeed=Speed;
         Advance(1./120.,FMath::Clamp(9.-Speed,0.,1.),FMath::Clamp(Speed-9.1,0.,1.),FMath::Clamp(requested/available,-1.,1.));
+        if(prevSpeed>1. && Speed==0.) hitAny=true;
+        maxArtic=FMath::Max(maxArtic,fabs(ArticulationDeg));
         double offset=hypot(Rear.X-FMath::Clamp(Rear.X,First,Last),Rear.Y+Radius)-r;
         worst=FMath::Max(worst,fabs(offset));
     }
-    bool ok=Distance*100>=circuit && worst<110;
-    UE_LOG(LogTemp,Display,TEXT("HAUL_CIRCUIT %s %.1f m, max error %.1f cm"),ok?TEXT("PASS"):TEXT("FAIL"),Distance,worst);
+    bool ok=Distance*100>=circuit && worst<110 && !hitAny;
+    UE_LOG(LogTemp,Display,TEXT("HAUL_CIRCUIT_RUN %s %s %.1f m, max error %.1f cm, max artic %.1f deg, hit=%d"),
+        loaded?TEXT("LOADED"):TEXT("EMPTY"),ok?TEXT("PASS"):TEXT("FAIL"),Distance,worst,maxArtic,hitAny?1:0);
     return ok;
 }
 
@@ -371,15 +643,23 @@ void AHaulDriver::TestKeys(APlayerController* pc)
     if(Frame==180){KeysOK &= Speed==0;send(EKeys::S,false);}
     tap(190,EKeys::V);tap(200,EKeys::C);tap(210,EKeys::SpaceBar);
     if(Frame==220){KeysOK &= Parked && Outside && Reverse;}
-    tap(230,EKeys::R);
-    if(Frame==240)KeysOK &= !Parked && !Reverse && Distance==0;
-    tap(250,EKeys::Escape);
-    if(Frame==264){
+    tap(226,EKeys::L);
+    if(Frame==234){KeysOK &= TrailerLoaded && CurrentGrossKg>30000.;}
+    tap(240,EKeys::T);
+    if(Frame==248){KeysOK &= !TrailerAttached && CurrentGrossKg<9000.;}
+    tap(254,EKeys::T);
+    if(Frame==262){KeysOK &= TrailerAttached && CurrentGrossKg>30000.;}
+    tap(268,EKeys::L);
+    if(Frame==276){KeysOK &= !TrailerLoaded && CurrentGrossKg<16000.;}
+    tap(282,EKeys::R);
+    if(Frame==292)KeysOK &= !Parked && !Reverse && Distance==0 && TrailerAttached;
+    tap(300,EKeys::Escape);
+    if(Frame==314){
         KeysOK &= ShowHelp;
         FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Controls.png"),true,false);
     }
-    tap(270,EKeys::Escape);
-    if(Frame==295){
+    tap(320,EKeys::Escape);
+    if(Frame==345){
         UE_LOG(LogTemp,Display,TEXT("HAUL_INPUT %s"),(KeysOK && !ShowHelp)?TEXT("PASS"):TEXT("FAIL"));
         FPlatformMisc::RequestExit(false);
     }

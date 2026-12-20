@@ -91,9 +91,40 @@ inline double RoadDistance(double x,double y)
 {
     return fabs(hypot(x-FMath::Clamp(x,First,Last),y+Radius)-Radius);
 }
+enum class ESurface : uint8
+{
+    Dirt = 0,
+    Asphalt = 1,
+    Gravel = 2,
+    BridgeSeam = 3
+};
+inline bool InMillhavenYard(V p)
+{
+    return p.X>-9600 && p.X<8700 && p.Y>=0 && p.Y<5250;
+}
+inline bool InRivertonYard(V p)
+{
+    return p.X>56000 && p.X<67000 && p.Y<=-2*Radius && p.Y>-2*Radius-5400;
+}
+inline bool OnGravelApron(V p)
+{
+    return p.X>56000 && p.X<67000 && p.Y<-2*Radius-435 && p.Y>-2*Radius-1550;
+}
+inline bool OnBridgeSeam(V p)
+{
+    return fabs(p.Y+2*Radius)<=460 && (fabs(p.X-68200)<45 || fabs(p.X-73200)<45);
+}
+inline ESurface SurfaceAt(V p)
+{
+    if(OnBridgeSeam(p)) return ESurface::BridgeSeam;
+    if(OnGravelApron(p)) return ESurface::Gravel;
+    if(RoadDistance(p.X,p.Y)<435 || InMillhavenYard(p) || InRivertonYard(p)) return ESurface::Asphalt;
+    return ESurface::Dirt;
+}
 inline bool Pavement(V p)
 {
-    return RoadDistance(p.X,p.Y)<435 || (p.X>-9600 && p.X<8700 && p.Y>=0 && p.Y<5250);
+    const ESurface surface=SurfaceAt(p);
+    return surface==ESurface::Asphalt || surface==ESurface::BridgeSeam;
 }
 }
 

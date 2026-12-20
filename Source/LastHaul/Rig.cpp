@@ -47,6 +47,29 @@ void AHaulDriver::MakeRig()
     for(int j=0;j<12;j++)b.Box({-249.+j*12,0,109},{3,110,4},steel);
     b.Round({-325,0,101},{-325,0,125},49,black,24);
     b.Box({-325,0,114},{88,118,11},black);
+    // Fifth-wheel slider rails, trunnion saddles, entry ramps, and release handle.
+    for(int side:{-1,1}){
+        b.Box({-325.,side*40.,97},{148,10,7},0x2b3134);
+        b.Box({-325.,side*44.,108},{28,14,16},0x2b3134);
+        b.Box({-368.,side*25.,118},{36,22,9},black,FRotator(16,0,0));
+    }
+    b.Round({-318,-48,114},{-318,-74,114},1.8,steel,8);
+    b.Box({-318,-76,114},{8,3,5},steel);
+    // Behind-cab pogo stick, coiled air/electrical lines, and gladhand stow bar (clear of trailer swing).
+    b.Round({-116,-24,106},{-118,-24,232},2.4,steel,10);
+    b.Round({-116,-24,106},{-116,-24,124},4.4,black,10);
+    b.Box({-118,-24,230},{7,24,6},black);
+    b.Box({-107,-10,206},{4,48,16},black);
+    b.Box({-114,-10,172},{8,46,6},black);
+    const uint32 lineCol[3]={0xb52b22,0x1c1f21,0x255b99};
+    for(int k=0;k<3;k++){
+        double ly=-24.+k*12.;
+        b.Round({-109.,ly,206},{-118.,-24.+(k-1)*6.,228},1.9,lineCol[k],8);
+        b.Round({-118.,-24.+(k-1)*6.,228},{-125.,ly,200},1.9,lineCol[k],8);
+        b.Round({-125.,ly,200},{-118.,ly,172},1.9,lineCol[k],8);
+        b.Round({-116.,ly,172},{-121.,ly,172},3.0,lineCol[k],10);
+    }
+    for(int side:{-1,1})l.Box({-107.,side*72.,286},{3,12,7},0xffe9bd);
 
     // Cab shell with open glazing and a split windshield.
     b.Box({0,0,143},{208,226,75},red);
