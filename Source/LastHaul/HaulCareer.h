@@ -4,7 +4,7 @@
 
 namespace Haul
 {
-inline constexpr int32 CareerSaveVersion = 1;
+inline constexpr int32 CareerSaveVersion = 2;
 inline constexpr int32 StartingCash = 850;
 inline constexpr double BaseFuelCapacityLiters = 450.;
 inline constexpr double AuxFuelCapacityLiters = 675.;
@@ -17,6 +17,12 @@ inline constexpr int32 AuxTanksUpgradeCost = 500;
 inline constexpr int32 MaxRecoveryCost = 120;
 inline constexpr double RecoveryMinFuelLiters = 90.;
 inline constexpr double RecoveryMaxWear = 0.55;
+inline constexpr int32 StartingReliability = 100;
+inline constexpr int32 MinReliability = 50;
+inline constexpr int32 MaxReliability = 150;
+inline constexpr int32 LoyaltyDiscountReliability = 115;
+inline constexpr double LoyaltyDiscountFactor = 0.90;
+inline constexpr int32 RoadsideEventReward = 125;
 
 enum class EJobStage : uint8
 {
@@ -32,6 +38,28 @@ enum class EUpgradeId : uint8
     AuxTanks = 2
 };
 
+enum class EFacilityId : uint8
+{
+    Millhaven = 0,
+    Riverton = 1,
+    PineCreek = 2
+};
+
+enum class EStockBand : uint8
+{
+    Critical = 0,
+    Low = 1,
+    Normal = 2,
+    Surplus = 3
+};
+
+enum class EWeatherType : uint8
+{
+    Clear = 0,
+    Fog = 1,
+    Rain = 2
+};
+
 struct FContract
 {
     int32 Id = 0;
@@ -44,6 +72,12 @@ struct FContract
     int32 BasePay = 450;
     int32 ReverseBonus = 150;
     bool RequiresTrailer = true;
+
+    EFacilityId OriginId = EFacilityId::Millhaven;
+    EFacilityId DestId = EFacilityId::Riverton;
+    FString Dispatcher = TEXT("Marge Callahan");
+    bool HeavyRouteOnly = false;
+    bool IsReturnHaul = false;
 };
 
 struct FDeliveryReceipt
@@ -95,16 +129,36 @@ struct FCareerState
     bool SafeTrailerAttached = true;
     bool SafeLoaded = false;
 
+    EStockBand MillhavenStock = EStockBand::Normal;
+    EStockBand RivertonPartsStock = EStockBand::Low;
+    EStockBand RivertonPaperStock = EStockBand::Low;
+    EStockBand PineCreekTimberStock = EStockBand::Normal;
+    int32 Reliability = StartingReliability;
+    bool RoadsideEventActive = true;
+    int32 EventsHelped = 0;
+    EWeatherType Weather = EWeatherType::Clear;
+    double TimeOfDayHours = 10.5;
+    int32 JobsSinceLastEvent = 0;
+    double EconomyRecoveryHours = 0.;
+
+    static FString StockBandName(EStockBand Band);
+    static FString FacilityName(EFacilityId Id);
+    static FString WeatherName(EWeatherType W);
+
     void ResetNewCareer();
     void RefreshOffers();
 
     bool AcceptOffer(int32 OfferIndex, FString& OutMessage);
     bool CancelActiveJob(FString& OutMessage);
+    bool TryLoadAtFacility(EFacilityId AtFacility, bool bTrailerAttached, bool bStopped, FString& OutMessage);
     bool TryLoadAtOrigin(bool bTrailerAttached, bool bInLoadBay, bool bStopped, FString& OutMessage);
+    bool TryUnloadAtFacility(EFacilityId AtFacility, bool bTrailerAttached, bool bInReverseBay, bool bStopped, FString& OutMessage);
     bool TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay, bool bInReverseBay, bool bStopped, FString& OutMessage);
+    bool CompleteRoadsideEvent(bool bStopped, bool bInZone, FString& OutMessage);
 
     void ConsumeFuelAndWear(double DistanceMeters, double Throttle, double GrossKg, double dt);
     void ApplyImpactWear(double ImpactSpeedMs);
+    void TickEconomy(double DeltaHours);
 
     bool Refuel(FString& OutMessage);
     bool Repair(FString& OutMessage);
@@ -116,6 +170,9 @@ struct FCareerState
     double PowerFactor() const;
     double BrakeFactor() const;
     double FuelBurnFactor() const;
+    double ServiceDiscountFactor() const;
+    int32 EstimatedRefuelCost() const;
+    int32 EstimatedRepairCost() const;
 
     void RecordCheckpoint(FVector Rear, double Heading, FVector TrailerPos, double TrailerHeading, bool bAttached, bool bLoaded);
     bool SaveAtomic(const FString& FilePath) const;

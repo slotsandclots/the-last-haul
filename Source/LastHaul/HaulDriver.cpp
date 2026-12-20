@@ -3,7 +3,11 @@
 #include "HaulCareer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/AudioComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -66,6 +70,7 @@ void AHaulDriver::BeginPlay()
     MakeRig();
     MakeTrailer();
     MakeTraffic();
+    MakeRainVeil();
 
     if(!Testing && !CheckKeys){
         FString status;
@@ -100,6 +105,7 @@ void AHaulDriver::BeginPlay()
             auto* glass=pane->CreateDynamicMaterialInstance(0);
             if(glass) glass->SetTextureParameterValue(TEXT("Feed"),image);
             view->HideComponent(pane);
+            if(RainVeil) view->HideComponent(RainVeil);
         }
     }
     Diesel=NewObject<USoundWaveProcedural>(this);
@@ -114,8 +120,9 @@ void AHaulDriver::BeginPlay()
         pc->SetInputMode(FInputModeGameOnly());
         pc->bShowMouseCursor=false;
     }
+    UpdateAtmosphere(0);
     UpdateRouteGuide();
-    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven-Riverton Milestones 2 & 3"));
+    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven-Riverton-Pine Creek Milestones 4 & 5"));
 }
 
 void AHaulDriver::EndPlay(const EEndPlayReason::Type reason)
@@ -127,9 +134,154 @@ void AHaulDriver::EndPlay(const EEndPlayReason::Type reason)
     TrafficActors.Empty();
     TrafficS.Empty();
     TrafficSpeed.Empty();
+    if(IsValid(RoadsideEventActor)) RoadsideEventActor->Destroy();
+    RoadsideEventActor=nullptr;
+    HazardLamps=nullptr;
     if(IsValid(Trailer)) Trailer->Destroy();
     if(IsValid(Range)) Range->Destroy();
     Super::EndPlay(reason);
+}
+
+void AHaulDriver::MakeRainVeil()
+{
+    FBatch streaks;
+    FRandomStream rainRand(404);
+    constexpr int32 streaksPerBand=60;
+    constexpr double bandHeight=180.;
+    for(int32 i=0;i<streaksPerBand;i++){
+        const double x=rainRand.FRandRange(380.,960.);
+        const double y=rainRand.FRandRange(-470.,470.);
+        const double zBase=rainRand.FRandRange(220.,220.+bandHeight);
+        const double len=rainRand.FRandRange(28.,46.);
+        const double thick=rainRand.FRandRange(0.65,1.05);
+        const uint32 col=(i%3==0)?0x839bb2:0x687d92;
+        const FRotator tilt(-13.f,0.f,4.f);
+        for(int32 band=0;band<2;band++){
+            streaks.Box(V(x,y,zBase+band*bandHeight),V(thick,thick,len),col,tilt);
+        }
+    }
+    RainVeil=streaks.Finish(this,RootComponent,TEXT("/Game/Haul/M_Lamp.M_Lamp"),false);
+    if(RainVeil){
+        RainVeil->SetVisibility(false);
+    }
+}
+
+void AHaulDriver::UpdateAtmosphere(double dt)
+{
+    if(dt>0. && !Testing && !CheckKeys && !ShowHelp && !ShowBoard){
+        const double deltaHours=dt/50.0;
+        Career.TimeOfDayHours=fmod(Career.TimeOfDayHours+deltaHours,24.0);
+        if(Career.TimeOfDayHours<0.0) Career.TimeOfDayHours+=24.0;
+        Career.TickEconomy(deltaHours);
+    }
+
+    double h=fmod(Career.TimeOfDayHours,24.0);
+    if(h<0.0) h+=24.0;
+
+    float sunPitch=-32.f;
+    float sunYaw=47.f;
+    FLinearColor sunColor(1.0f,0.88f,0.72f);
+    float sunIntensity=6.3f;
+    float skyIntensity=1.65f;
+    FLinearColor baseFogColor(0.61f,0.69f,0.76f);
+    float nightFogScale=1.0f;
+
+    if(h>=6.0 && h<11.0){
+        const float t=(float)((h-6.0)/5.0);
+        sunPitch=FMath::Lerp(-28.f,-42.f,t);
+        sunYaw=FMath::Lerp(34.f,52.f,t);
+        sunColor=FLinearColor(1.0f,0.88f,0.72f);
+        sunIntensity=6.3f;
+        skyIntensity=1.65f;
+        baseFogColor=FLinearColor(0.61f,0.69f,0.76f);
+        nightFogScale=1.0f;
+    }else if(h>=11.0 && h<16.5){
+        const float t=(float)((h-11.0)/5.5);
+        sunPitch=FMath::Lerp(-42.f,-22.f,t);
+        sunYaw=FMath::Lerp(52.f,42.f,t);
+        sunColor=FLinearColor(1.0f,0.84f,0.65f);
+        sunIntensity=6.0f;
+        skyIntensity=1.55f;
+        baseFogColor=FLinearColor(0.63f,0.68f,0.74f);
+        nightFogScale=1.0f;
+    }else if(h>=16.5 && h<20.0){
+        const float t=(float)((h-16.5)/3.5);
+        sunPitch=FMath::Lerp(-22.f,-4.f,t);
+        sunYaw=FMath::Lerp(42.f,14.f,t);
+        sunColor=FMath::Lerp(FLinearColor(1.0f,0.66f,0.40f),FLinearColor(1.0f,0.46f,0.24f),t);
+        sunIntensity=FMath::Lerp(3.2f,0.4f,t);
+        skyIntensity=FMath::Lerp(1.25f,0.55f,t);
+        baseFogColor=FMath::Lerp(FLinearColor(0.58f,0.46f,0.40f),FLinearColor(0.22f,0.20f,0.28f),t);
+        nightFogScale=FMath::Lerp(0.90f,0.34f,t);
+    }else{
+        sunPitch=-25.f;
+        sunYaw=115.f;
+        sunColor=FLinearColor(0.38f,0.48f,0.68f);
+        sunIntensity=0.35f;
+        skyIntensity=0.22f;
+        baseFogColor=FLinearColor(0.10f,0.13f,0.20f);
+        nightFogScale=0.26f;
+    }
+
+    float fogDensity=0.012f;
+    float fogStart=3800.f;
+    FLinearColor fogColor=baseFogColor;
+    if(Career.Weather==EWeatherType::Fog){
+        sunIntensity*=0.55f;
+        skyIntensity*=0.85f;
+        fogDensity=0.048f;
+        fogStart=900.f;
+        fogColor=FLinearColor(0.66f*nightFogScale,0.73f*nightFogScale,0.80f*nightFogScale);
+    }else if(Career.Weather==EWeatherType::Rain){
+        sunIntensity*=0.42f;
+        skyIntensity*=0.72f;
+        fogDensity=0.026f;
+        fogStart=1500.f;
+        fogColor=FLinearColor(0.42f*nightFogScale,0.47f*nightFogScale,0.53f*nightFogScale);
+    }
+
+    if(SunLight){
+        SunLight->SetRelativeRotation(FRotator(sunPitch,sunYaw,0.f));
+        SunLight->SetLightColor(sunColor);
+        SunLight->SetIntensity(sunIntensity);
+    }
+    if(SkyLightComp){
+        SkyLightComp->SetIntensity(skyIntensity);
+    }
+    if(HeightFogComp){
+        HeightFogComp->SetFogDensity(fogDensity);
+        HeightFogComp->SetStartDistance(fogStart);
+        HeightFogComp->SetFogInscatteringColor(fogColor);
+    }
+
+    if(Career.Weather==EWeatherType::Rain){
+        WiperPhase+=dt*4.2;
+        const float sweepDeg=(float)(sin(WiperPhase)*34.0);
+        if(WiperL) WiperL->SetRelativeRotation(FRotator(0.f,0.f,sweepDeg));
+        if(WiperR) WiperR->SetRelativeRotation(FRotator(0.f,0.f,-sweepDeg));
+        RainScroll=fmod(RainScroll+dt*520.0,180.0);
+        if(RainVeil){
+            RainVeil->SetVisibility(true);
+            RainVeil->SetRelativeLocation(V(0.,0.,-RainScroll));
+        }
+    }else{
+        WiperPhase=0.;
+        if(WiperL) WiperL->SetRelativeRotation(FRotator(0.f,0.f,-32.f));
+        if(WiperR) WiperR->SetRelativeRotation(FRotator(0.f,0.f,32.f));
+        if(RainVeil) RainVeil->SetVisibility(false);
+    }
+
+    if(!HeadlightsManualOverride){
+        HeadlightsOn=(h>=18.0 || h<=6.5 || Career.Weather!=EWeatherType::Clear);
+    }
+    if(HeadlightL) HeadlightL->SetVisibility(HeadlightsOn);
+    if(HeadlightR) HeadlightR->SetVisibility(HeadlightsOn);
+
+    if(dt>0.) HazardBlink+=dt;
+    if(HazardLamps){
+        const bool blinkOn=Career.RoadsideEventActive && (fmod(HazardBlink,0.8)<0.4);
+        HazardLamps->SetVisibility(blinkOn);
+    }
 }
 
 void AHaulDriver::Message(FString text){Notice=MoveTemp(text); NoticeTime=2.8;}
@@ -163,7 +315,9 @@ void AHaulDriver::RestoreToCheckpoint(bool bStraightenTrailer)
         FMath::IsFinite(safeRear.X) && FMath::IsFinite(safeRear.Y) &&
         FMath::IsFinite(safeHeading) &&
         (RoadDistance(safeRear.X,safeRear.Y)<1600. || InMillhavenYard(safeRear) ||
-         InRivertonYard(safeRear) || InRivertonReverseBay(safeRear));
+         InRivertonYard(safeRear) || InRivertonReverseBay(safeRear) ||
+         OnRidgeCutoff(safeRear) || OnCutoffBridge(safeRear) ||
+         InPineCreekYard(safeRear) || InRoadsideEventZone(safeRear));
     if(!safeValid){
         safeRear=V(-323,204,0);
         safeHeading=0.;
@@ -199,6 +353,8 @@ void AHaulDriver::RestoreToCheckpoint(bool bStraightenTrailer)
     }
 
     DoorTimer=0;
+    OverweightBridgeWarning=false;
+    OverweightWearCooldown=0;
     CurrentGrossKg=CurrentMassKg();
     TrailerPitch=atan2(Elevation(TrailerPos.X)-Elevation(TrailerPos.X-1120.*cos(TrailerHeading)),1120.);
     ArticulationDeg=TrailerAttached?FMath::RadiansToDegrees(FMath::UnwindRadians(Heading-TrailerHeading)):0.;
@@ -206,6 +362,7 @@ void AHaulDriver::RestoreToCheckpoint(bool bStraightenTrailer)
     CurrentSurface=SurfaceAt(Rear+V(cos(Heading),sin(Heading),0)*323.);
     UpdateTrailerVisuals(0);
     UpdateView(0);
+    UpdateAtmosphere(0);
     UpdateRouteGuide();
 }
 
@@ -221,6 +378,8 @@ void AHaulDriver::ResetRig()
     TrailerPos=Rear;
     TrailerHeading=TrailerPitch=TrailerWheelAngle=DoorTimer=ArticulationDeg=0;
     JackknifeWarning=false;
+    OverweightBridgeWarning=false;
+    OverweightWearCooldown=0;
     CurrentGrossKg=CurrentMassKg();
     CurrentSurface=SurfaceAt(V(0,204,0));
     SetActorLocationAndRotation(V(0,204,0),FRotator::ZeroRotator);
@@ -297,14 +456,46 @@ void AHaulDriver::HandleContextAction()
     const V trailerCenter=GetTrailerCenter();
     const V trailerRear=TrailerPos-trailerDir*1120.;
 
-    const bool inLoad=InMillhavenLoadBay(loc) || (TrailerAttached && InMillhavenLoadBay(trailerCenter));
-    const bool inService=InMillhavenServiceBay(loc);
-    const bool inPull=TrailerAttached && (InRivertonPullBay(trailerCenter) || InRivertonPullBay(trailerRear));
-    const bool inReverse=TrailerAttached && InRivertonReverseBay(trailerCenter);
-
-    if(Career.Stage==EJobStage::Accepted && inLoad){
+    const bool inRoadside=InRoadsideEventZone(loc) || (TrailerAttached && InRoadsideEventZone(trailerCenter));
+    if(inRoadside && Career.RoadsideEventActive){
         FString msg;
-        if(Career.TryLoadAtOrigin(TrailerAttached,true,true,msg)){
+        if(Career.CompleteRoadsideEvent(true,true,msg)){
+            UpdateAtmosphere(0);
+            UpdateRouteGuide();
+            SaveCareerCheckpoint();
+        }
+        Message(msg);
+        return;
+    }
+
+    const bool inMillhavenLoad=InMillhavenLoadBay(loc) || (TrailerAttached && InMillhavenLoadBay(trailerCenter));
+    const bool inService=InMillhavenServiceBay(loc);
+    const bool inRivPull=TrailerAttached && (InRivertonPullBay(trailerCenter) || InRivertonPullBay(trailerRear));
+    const bool inRivRev=TrailerAttached && InRivertonReverseBay(trailerCenter);
+    const bool inRivTractor=InRivertonPullBay(loc) || InRivertonReverseBay(loc);
+    const bool inPineBay=InPineCreekBay(loc) || (TrailerAttached && (InPineCreekBay(trailerCenter) || InPineCreekBay(trailerRear)));
+
+    bool bAtFacility=false;
+    EFacilityId atFac=EFacilityId::Millhaven;
+    bool bInRevBay=false;
+    if(inMillhavenLoad){
+        bAtFacility=true;
+        atFac=EFacilityId::Millhaven;
+    }else if(inRivRev){
+        bAtFacility=true;
+        atFac=EFacilityId::Riverton;
+        bInRevBay=true;
+    }else if(inRivPull || (Career.Stage!=EJobStage::Loaded && inRivTractor)){
+        bAtFacility=true;
+        atFac=EFacilityId::Riverton;
+    }else if(inPineBay){
+        bAtFacility=true;
+        atFac=EFacilityId::PineCreek;
+    }
+
+    if(Career.Stage==EJobStage::Accepted && bAtFacility){
+        FString msg;
+        if(Career.TryLoadAtFacility(atFac,TrailerAttached,true,msg)){
             TrailerLoaded=true;
             DoorTimer=2.0;
             CurrentGrossKg=CurrentMassKg();
@@ -317,9 +508,9 @@ void AHaulDriver::HandleContextAction()
         return;
     }
 
-    if(Career.Stage==EJobStage::Loaded && (inPull || inReverse)){
+    if(Career.Stage==EJobStage::Loaded && bAtFacility){
         FString msg;
-        if(Career.TryUnloadAtDestination(TrailerAttached,inPull,inReverse,true,msg)){
+        if(Career.TryUnloadAtFacility(atFac,TrailerAttached,bInRevBay,true,msg)){
             TrailerLoaded=false;
             DoorTimer=2.0;
             CurrentGrossKg=CurrentMassKg();
@@ -340,21 +531,17 @@ void AHaulDriver::HandleContextAction()
     }
 
     if(Career.Stage==EJobStage::Accepted){
-        FString msg;
-        Career.TryLoadAtOrigin(TrailerAttached,false,true,msg);
-        Message(msg);
+        Message(FString::Printf(TEXT("Drive to %s bay to load cargo"),*FCareerState::FacilityName(Career.ActiveJob.OriginId)));
         return;
     }
 
     if(Career.Stage==EJobStage::Loaded){
-        FString msg;
-        Career.TryUnloadAtDestination(TrailerAttached,false,false,true,msg);
-        Message(msg);
+        Message(FString::Printf(TEXT("Drive to %s bay to unload cargo"),*FCareerState::FacilityName(Career.ActiveJob.DestId)));
         return;
     }
 
-    if(inLoad){
-        Message(TEXT("Millhaven Loading Bay   /   Press J to accept a freight contract first"));
+    if(bAtFacility){
+        Message(FString::Printf(TEXT("%s Bay   /   Press J to accept a freight contract first"),*FCareerState::FacilityName(atFac)));
         return;
     }
 
@@ -379,38 +566,57 @@ void AHaulDriver::UpdateRouteGuide()
     const V trailerCenter=GetTrailerCenter();
     const V trailerRear=TrailerPos-trailerDir*1120.;
 
+    const bool inRoadside=InRoadsideEventZone(loc) || (TrailerAttached && InRoadsideEventZone(trailerCenter));
     const bool inLoad=InMillhavenLoadBay(loc) || (TrailerAttached && InMillhavenLoadBay(trailerCenter));
     const bool inService=InMillhavenServiceBay(loc);
     const bool inPull=TrailerAttached && (InRivertonPullBay(trailerCenter) || InRivertonPullBay(trailerRear));
     const bool inReverse=TrailerAttached && InRivertonReverseBay(trailerCenter);
+    const bool inRivTractor=InRivertonPullBay(loc) || InRivertonReverseBay(loc);
+    const bool inPineBay=InPineCreekBay(loc) || (TrailerAttached && (InPineCreekBay(trailerCenter) || InPineCreekBay(trailerRear)));
     const bool stopped=fabs(Speed)<0.35;
 
     BayPrompt.Empty();
     if(fabs(Speed)<4.5){
-        if(Career.Stage==EJobStage::Loaded && inReverse){
+        if(inRoadside && Career.RoadsideEventActive){
+            BayPrompt=stopped
+                ? TEXT("ROADSIDE ASSIST - HANK THIBODEAU   /   Press E to help (+$125)")
+                : TEXT("ROADSIDE ASSIST - HANK THIBODEAU   /   Stop to help (+$125)");
+        }else if(Career.Stage==EJobStage::Loaded && Career.ActiveJob.DestId==EFacilityId::Riverton && inReverse){
             BayPrompt=stopped
                 ? FString::Printf(TEXT("RIVERTON REVERSE BAY (+$%d)   /   Press E to unload"),Career.ActiveJob.ReverseBonus)
                 : FString::Printf(TEXT("RIVERTON REVERSE BAY (+$%d)   /   Stop to unload"),Career.ActiveJob.ReverseBonus);
-        }else if(Career.Stage==EJobStage::Loaded && inPull){
+        }else if(Career.Stage==EJobStage::Loaded && Career.ActiveJob.DestId==EFacilityId::Riverton && inPull){
             BayPrompt=stopped
                 ? TEXT("RIVERTON PULL-THROUGH BAY   /   Press E to unload")
                 : TEXT("RIVERTON PULL-THROUGH BAY   /   Stop to unload");
-        }else if(inLoad){
-            if(Career.Stage==EJobStage::Accepted){
-                if(!TrailerAttached){
-                    BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Couple trailer (T) first");
-                }else if(!stopped){
-                    BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Stop to load cargo");
-                }else{
-                    BayPrompt=FString::Printf(TEXT("MILLHAVEN LOADING BAY   /   Press E to load %s"),*Career.ActiveJob.CargoName);
-                }
-            }else if(Career.Stage==EJobStage::None){
-                BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Press J to open Freight Board");
-            }
+        }else if(Career.Stage==EJobStage::Loaded && Career.ActiveJob.DestId==EFacilityId::Millhaven && inLoad){
+            BayPrompt=stopped
+                ? TEXT("MILLHAVEN RECEIVING BAY   /   Press E to unload")
+                : TEXT("MILLHAVEN RECEIVING BAY   /   Stop to unload");
+        }else if(Career.Stage==EJobStage::Loaded && Career.ActiveJob.DestId==EFacilityId::PineCreek && inPineBay){
+            BayPrompt=stopped
+                ? TEXT("PINE CREEK LUMBER BAY   /   Press E to unload")
+                : TEXT("PINE CREEK LUMBER BAY   /   Stop to unload");
+        }else if(Career.Stage==EJobStage::Accepted && Career.ActiveJob.OriginId==EFacilityId::Millhaven && inLoad){
+            if(!TrailerAttached) BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Couple trailer (T) first");
+            else if(!stopped) BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Stop to load cargo");
+            else BayPrompt=FString::Printf(TEXT("MILLHAVEN LOADING BAY   /   Press E to load %s"),*Career.ActiveJob.CargoName);
+        }else if(Career.Stage==EJobStage::Accepted && Career.ActiveJob.OriginId==EFacilityId::Riverton && (inPull || inReverse || inRivTractor)){
+            if(!TrailerAttached) BayPrompt=TEXT("RIVERTON LOADING BAY   /   Couple trailer (T) first");
+            else if(!stopped) BayPrompt=TEXT("RIVERTON LOADING BAY   /   Stop to load cargo");
+            else BayPrompt=FString::Printf(TEXT("RIVERTON LOADING BAY   /   Press E to load %s"),*Career.ActiveJob.CargoName);
+        }else if(Career.Stage==EJobStage::Accepted && Career.ActiveJob.OriginId==EFacilityId::PineCreek && inPineBay){
+            if(!TrailerAttached) BayPrompt=TEXT("PINE CREEK LUMBER BAY   /   Couple trailer (T) first");
+            else if(!stopped) BayPrompt=TEXT("PINE CREEK LUMBER BAY   /   Stop to load cargo");
+            else BayPrompt=FString::Printf(TEXT("PINE CREEK LUMBER BAY   /   Press E to load %s"),*Career.ActiveJob.CargoName);
         }else if(inService){
             BayPrompt=stopped
                 ? TEXT("MILLHAVEN DIESEL & SERVICE   /   Press E or J for Diesel & Garage")
                 : TEXT("MILLHAVEN DIESEL & SERVICE   /   Stop to refuel, repair or upgrade");
+        }else if(inLoad && Career.Stage==EJobStage::None){
+            BayPrompt=TEXT("MILLHAVEN LOADING BAY   /   Press J to open Freight Board");
+        }else if(inPineBay && Career.Stage==EJobStage::None){
+            BayPrompt=TEXT("PINE CREEK LUMBER BAY   /   Press J to open Freight Board");
         }
     }
 
@@ -421,41 +627,107 @@ void AHaulDriver::UpdateRouteGuide()
         return;
     }
 
-    if(Career.Stage==EJobStage::Accepted){
-        const double distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(3850.,4150.));
-        RouteRemainingMi=distCm/CmPerMile;
-        RouteGuideText=TrailerAttached
-            ? TEXT("Pull into Millhaven Loading Bay (E)")
-            : TEXT("Couple van & pull into Millhaven Loading Bay (E)");
-        return;
+    const EFacilityId targetFac=(Career.Stage==EJobStage::Accepted)?Career.ActiveJob.OriginId:Career.ActiveJob.DestId;
+    const bool isLoading=(Career.Stage==EJobStage::Accepted);
+    const bool onCutoff=OnRidgeCutoff(loc) || OnCutoffBridge(loc);
+    double distCm=0.;
+
+    if(targetFac==EFacilityId::Millhaven){
+        if(InMillhavenYard(loc) || (loc.Y>0. && loc.X>-9600. && loc.X<8700.)){
+            distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(3850.,4150.));
+            if(isLoading){
+                RouteGuideText=TrailerAttached
+                    ? TEXT("Pull into Millhaven Loading Bay (E)")
+                    : TEXT("Couple van & pull into Millhaven Loading Bay (E)");
+            }else{
+                RouteGuideText=TEXT("Pull into Millhaven Receiving Bay & press E");
+            }
+        }else if(onCutoff){
+            distCm=fabs(loc.Y)+fabs(loc.X-3850.)+4150.;
+            RouteGuideText=TEXT("North on VT 14 Cutoff -> West on US 2 to Millhaven");
+        }else if(loc.Y<=-Radius && loc.X>=First){
+            distCm=FMath::Max(0.,loc.X-First)+PI*Radius+(3850.-First)+4150.;
+            if(loc.X>15500.) RouteGuideText=TEXT("West on US 2 -> Follow Valley toward Millhaven");
+            else if(loc.X>0.) RouteGuideText=TEXT("West on US 2 -> Pass Pine Creek -> West Bend");
+            else RouteGuideText=TEXT("Hold 20 mph through West Bend -> Millhaven");
+        }else if(loc.X<First){
+            const double ang=FMath::Clamp(atan2(First-loc.X,-(loc.Y+Radius)),0.,PI);
+            distCm=(PI-ang)*Radius+(3850.-First)+4150.;
+            RouteGuideText=TEXT("Hold 20 mph through West Bend -> Millhaven Yard");
+        }else{
+            distCm=FMath::Abs(3850.-loc.X)+4150.;
+            RouteGuideText=(loc.X<3850.)
+                ? TEXT("East on US 2 -> Turn into Millhaven Yard (E)")
+                : TEXT("Loop US 2 or VT 14 back to Millhaven Yard");
+        }
+    }else if(targetFac==EFacilityId::Riverton){
+        if(InRivertonYard(loc) || InRivertonReverseBay(loc) || (loc.Y<-14400. && loc.X>=55500. && loc.X<=67500.)){
+            distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(63400.,-18600.));
+            RouteGuideText=isLoading
+                ? TEXT("Pull into Riverton Mill Bay & press E to load")
+                : TEXT("Park in Pull-Through or Reverse Bay (+Bonus) & press E");
+        }else if(onCutoff){
+            distCm=fabs(loc.Y+2.*Radius)+fabs(63400.-55200.)+4600.;
+            RouteGuideText=TEXT("South on VT 14 Cutoff -> Left on US 2 to Riverton Mill");
+        }else if(loc.Y<=-Radius && loc.X<=Last){
+            if(loc.X>=63400.) distCm=(loc.X-63400.)+4600.;
+            else distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(63400.,-18600.));
+            if(loc.X>73200.) RouteGuideText=TEXT("West on US 2 -> Cross Riverton Bridge");
+            else if(loc.X>67000.) RouteGuideText=TEXT("Cross Riverton Bridge -> Left into Mill Yard");
+            else if(loc.X>=56000.) RouteGuideText=TEXT("Left into Riverton Mill Yard (Gravel Apron)");
+            else RouteGuideText=TEXT("East on US 2 -> Riverton Paper Mill");
+        }else if(loc.X>Last){
+            const double ang=FMath::Clamp(atan2(loc.X-Last,loc.Y+Radius),0.,PI);
+            distCm=(PI-ang)*Radius+(Last-63400.)+4600.;
+            RouteGuideText=TEXT("Hold 20 mph through East Bend -> Riverton Bridge");
+        }else{
+            distCm=FMath::Max(0.,Last-loc.X)+PI*Radius+(Last-63400.)+4600.;
+            if(loc.Y>600.) RouteGuideText=TEXT("Exit Millhaven Yard -> East on US 2");
+            else if(loc.X<35000.) RouteGuideText=TEXT("East on US 2 -> Climb 6% Grade");
+            else if(loc.X>=46000. && loc.X<=56000.){
+                if(!isLoading && Career.ActiveJob.HeavyRouteOnly){
+                    RouteGuideText=TEXT("Heavy load (>72k lb): Stay on US 2 East (skip VT 14 Cutoff)");
+                }else{
+                    distCm=FMath::Max(0.,55200.-loc.X)+2.*Radius+fabs(63400.-55200.)+4600.;
+                    RouteGuideText=TEXT("VT 14 Cutoff ahead (saves 0.55 mi) or stay on US 2 East");
+                }
+            }else if(loc.X<62000.) RouteGuideText=TEXT("East on US 2 -> Descend toward East Bend");
+            else RouteGuideText=TEXT("Brake for East Bend (20 mph)");
+        }
+    }else{
+        // Pine Creek Sawmill (-1100, -18450)
+        if(InPineCreekYard(loc) || (loc.Y<-14400. && loc.X>=-5500. && loc.X<=6500.)){
+            distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(-1100.,-18450.));
+            RouteGuideText=isLoading
+                ? TEXT("Pull into Pine Creek Lumber Bay & press E to load")
+                : TEXT("Pull into Pine Creek Lumber Bay & press E to unload");
+        }else if(onCutoff){
+            distCm=fabs(loc.Y+2.*Radius)+fabs(55200.-(-1100.))+4450.;
+            RouteGuideText=TEXT("South on VT 14 Cutoff -> West on US 2 to Pine Creek");
+        }else if(loc.Y<=-Radius && loc.X<=Last){
+            distCm=FMath::Abs(loc.X-(-1100.))+4450.;
+            if(loc.X>6200.) RouteGuideText=TEXT("West on US 2 -> Left into Pine Creek Sawmill");
+            else RouteGuideText=TEXT("Loop back for Pine Creek Sawmill");
+        }else if(loc.X>Last){
+            const double ang=FMath::Clamp(atan2(loc.X-Last,loc.Y+Radius),0.,PI);
+            distCm=(PI-ang)*Radius+(Last-(-1100.))+4450.;
+            RouteGuideText=TEXT("Hold 20 mph through East Bend -> West to Pine Creek");
+        }else{
+            if(loc.X<=55600. && (isLoading || !Career.ActiveJob.HeavyRouteOnly)){
+                distCm=FMath::Max(0.,55200.-loc.X)+2.*Radius+fabs(55200.-(-1100.))+4450.;
+                RouteGuideText=TEXT("East on US 2 -> VT 14 Cutoff South -> West to Pine Creek");
+            }else{
+                distCm=FMath::Max(0.,Last-loc.X)+PI*Radius+(Last-(-1100.))+4450.;
+                RouteGuideText=TEXT("East on US 2 -> East Bend -> West to Pine Creek Sawmill");
+            }
+        }
     }
 
-    // Loaded: en route to Riverton Mill (63400, -18600) along RT 14 corridor.
-    double distCm=0.;
-    if(InRivertonYard(loc) || InRivertonReverseBay(loc) || (loc.Y<-14400. && loc.X>=55500. && loc.X<=67500.)){
-        distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(63400.,-18600.));
-        RouteGuideText=TEXT("Park in Pull-Through or Reverse Bay (+Bonus) & press E");
-    }else if(loc.Y<=-Radius && loc.X<=Last){
-        if(loc.X>=63400.){
-            distCm=(loc.X-63400.)+4600.;
-        }else{
-            distCm=FVector2D::Distance(FVector2D(loc.X,loc.Y),FVector2D(63400.,-18600.));
-        }
-        if(loc.X>73200.) RouteGuideText=TEXT("West on RT 14 -> Cross Riverton Bridge");
-        else if(loc.X>67000.) RouteGuideText=TEXT("Cross Riverton Bridge -> Left into Mill Yard");
-        else if(loc.X>=56000.) RouteGuideText=TEXT("Left into Riverton Mill Yard (Gravel Apron)");
-        else RouteGuideText=TEXT("Loop back for Riverton Mill Yard");
-    }else if(loc.X>Last){
-        const double ang=FMath::Clamp(atan2(loc.X-Last,loc.Y+Radius),0.,PI);
-        distCm=(PI-ang)*Radius+(Last-63400.)+4600.;
-        RouteGuideText=TEXT("Hold 20 mph through East Bend -> Riverton Bridge");
-    }else{
-        distCm=FMath::Max(0.,Last-loc.X)+PI*Radius+(Last-63400.)+4600.;
-        if(loc.Y>600.) RouteGuideText=TEXT("Exit Millhaven Yard -> East on RT 14");
-        else if(loc.X<35000.) RouteGuideText=TEXT("East on RT 14 -> Climb 6% Grade");
-        else if(loc.X<62000.) RouteGuideText=TEXT("East on RT 14 -> Descend toward East Bend");
-        else RouteGuideText=TEXT("Brake for East Bend (20 mph)");
+    if(Career.Stage==EJobStage::Loaded && Career.ActiveJob.HeavyRouteOnly &&
+       loc.X>=46000. && loc.X<=56000. && loc.Y>-2000.){
+        RouteGuideText=TEXT("Heavy load (>72k lb): Stay on US 2 East (skip VT 14 Cutoff)");
     }
+
     RouteRemainingMi=FMath::Max(0.,distCm/CmPerMile);
 }
 
@@ -480,9 +752,11 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
     CurrentSurface=SurfaceAt(Rear+dir*323.);
     const bool asphalt=CurrentSurface==ESurface::Asphalt || CurrentSurface==ESurface::BridgeSeam;
     const bool gravel=CurrentSurface==ESurface::Gravel;
+    const bool isRain=Career.Weather==EWeatherType::Rain;
+    const double wetGrip=(isRain && asphalt)?0.84:1.0;
     const double mass=CurrentMassKg();
     CurrentGrossKg=mass;
-    const double latGrip=asphalt?3.45:(gravel?2.65:2.1);
+    const double latGrip=asphalt?(3.45*(isRain?0.92:1.0)):(gravel?2.65:2.1);
     const double lock=FMath::Min(.655,atan(5.55*latGrip/FMath::Max(1.,v*v)));
     Steer=FMath::FInterpConstantTo(Steer,lock*turn,dt,(fabs(turn)>.01?.79:1.12)*(.28+lock));
     const double slope=(Elevation(Rear.X+555*dir.X)-Elevation(Rear.X))/555.;
@@ -503,7 +777,7 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
     const double brakeFactor=bSuspendUpkeep?1.:Career.BrakeFactor();
     const double torque=1680.*powerFactor*FMath::Clamp(1.-fabs(Rpm-1350)*.00038,.62,1.);
     const double baseTraction=TrailerAttached?(TrailerLoaded?35000.:26500.):17500.;
-    const double surfaceTraction=asphalt?1.:(gravel?.72:.62);
+    const double surfaceTraction=asphalt?wetGrip:(gravel?.72:.62);
     const double drive=gas*FMath::Min(baseTraction*surfaceTraction,torque*ratio*3.75*.86/.52)
         *FMath::Clamp((limit-v)*1.2,0.,1.)*(ShiftTime>.04?.08:1.);
     const double aeroArea=TrailerAttached?5.2:3.9;
@@ -511,7 +785,7 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
     const double engBrake=(Ignition && gas<.01)?(.19*8620./mass):0.;
     const double drag=aeroArea*v*v/mass+rollRes+engBrake;
     const double baseBrake=TrailerAttached?(TrailerLoaded?3.40:4.55):5.15;
-    const double brakeDecel=baseBrake*brakeFactor*(asphalt?1.:(gravel?.72:.63));
+    const double brakeDecel=baseBrake*brakeFactor*(asphalt?wetGrip:(gravel?.72:.63));
     double pending=Speed+dt*(drive*(Reverse?-1:1)/mass-9.81*slope);
     const double loss=dt*(drag+FMath::Max(brake*brakeDecel,Parked?6.:0.));
     pending=FMath::Sign(pending)*FMath::Max(0.,fabs(pending)-loss);
@@ -548,7 +822,10 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
         if(endX!=0 && hypot(endX,p.Y+Radius)>7440) return true;
         const bool inMillhaven=p.X>-9900 && p.X<9000 && p.Y>0 && p.Y<5500;
         const bool inRiverton=p.X>55600 && p.X<67400 && p.Y<-2*Radius && p.Y>-2*Radius-5800;
-        if(RoadDistance(p.X,p.Y)>1850 && !inMillhaven && !inRiverton) return true;
+        const bool inPineCreek=InPineCreekYard(p) || (p.X>-5500 && p.X<6500 && p.Y<=-2*Radius && p.Y>-2*Radius-5700);
+        const bool inRoadside=InRoadsideEventZone(p) || (p.X>=9800 && p.X<=15200 && p.Y>=-16000 && p.Y<=-14000);
+        const bool onCutoff=OnRidgeCutoff(p) || OnCutoffBridge(p) || (p.Y<=500 && p.Y>=-2*Radius-500 && fabs(p.X-55200)<620);
+        if(RoadDistance(p.X,p.Y)>1850 && !inMillhaven && !inRiverton && !inPineCreek && !inRoadside && !onCutoff) return true;
         const double radSq=rad*rad;
         for(const auto& bounds:Obstacles){
             if(bounds.ComputeSquaredDistanceToPoint(FVector2D(p.X,p.Y))<radSq) return true;
@@ -608,6 +885,20 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
             Ignition=false;
             Message(TEXT("Out of diesel   /   Press B for roadside recovery"));
         }
+    }
+    OverweightWearCooldown=FMath::Max(0.,OverweightWearCooldown-dt);
+    const V cabPos=Rear+V(cos(Heading),sin(Heading),0)*323.;
+    if((OnCutoffBridge(cabPos) || OnCutoffBridge(Rear)) && CurrentGrossKg>32700.){
+        OverweightBridgeWarning=true;
+        if(OverweightWearCooldown<=0.){
+            Message(TEXT("OVERWEIGHT ON VT 14 BRIDGE (72,000 LB LIMIT)   /   USE US 2 VALLEY"));
+            if(!bSuspendUpkeep){
+                Career.Wear=FMath::Clamp(Career.Wear+0.025,0.,1.);
+            }
+            OverweightWearCooldown=3.0;
+        }
+    }else{
+        OverweightBridgeWarning=false;
     }
     BodyPitch=FMath::FInterpTo(BodyPitch,accel*.17,dt,5.);
     BodyRoll=FMath::FInterpTo(BodyRoll,-yawRate*Speed*.62,dt,5.);
@@ -672,6 +963,7 @@ void AHaulDriver::UpdateSound(double gas,double brake)
     const double lowHarm=.20+.14*massLoad;
     const double gritGain=CurrentSurface==ESurface::Gravel?.018:(CurrentSurface==ESurface::Dirt?.012:.006);
     const double gravelNoise=CurrentSurface==ESurface::Gravel?.0045:0.;
+    const double rainGain=(Career.Weather==EWeatherType::Rain)?(Outside?0.022:0.036):0.;
     TArray<int16> pcm;pcm.SetNumUninitialized(count);
     for(int i=0;i<count;i++){
         SoundRPM+=(Rpm-SoundRPM)*.0012;
@@ -679,10 +971,11 @@ void AHaulDriver::UpdateSound(double gas,double brake)
         Phase=fmod(Phase+2*PI*SoundRPM/60./24000.,4*PI);
         double noise=Noise.FRand()*2.-1.;
         Wind+=(noise-Wind)*.12;
+        RainNoise+=(noise-RainNoise)*.24;
         double motor=(sin(Phase*3)+.39*sin(Phase*6)+.26*sin(Phase*9)+.13*sin(Phase*12)+lowHarm*sin(Phase*1.5))
             *(.75+.15*cos(Phase*.5)+.1*Wind);
         double output=motor*(.13+.13*SmoothedLoad)*FMath::Min(1.,SoundRPM/600.)+
-            Wind*fabs(Speed)*gritGain+noise*fabs(Speed)*gravelNoise+noise*.072*Hiss;
+            Wind*fabs(Speed)*gritGain+noise*fabs(Speed)*gravelNoise+noise*.072*Hiss+RainNoise*rainGain;
         Hiss*=.99966;
         pcm[i]=(int16)(FMath::Clamp(output,-.97,.97)*32767);
     }
@@ -726,6 +1019,7 @@ void AHaulDriver::Tick(float dt)
             if(press(EKeys::One) || press(EKeys::NumPadOne)) offerPick=0;
             else if(press(EKeys::Two) || press(EKeys::NumPadTwo)) offerPick=1;
             else if(press(EKeys::Three) || press(EKeys::NumPadThree)) offerPick=2;
+            else if(press(EKeys::Four) || press(EKeys::NumPadFour)) offerPick=3;
             if(offerPick>=0){
                 SelectedOffer=offerPick;
                 FString msg;
@@ -850,6 +1144,29 @@ void AHaulDriver::Tick(float dt)
         Message(ShowMirror?TEXT("Mirrors   /   Normal"):TEXT("Mirrors   /   Wide"));
     }
     if(press(EKeys::H))ShowHUD=!ShowHUD;
+    if(press(EKeys::K)){
+        HeadlightsManualOverride=true;
+        HeadlightsOn=!HeadlightsOn;
+        UpdateAtmosphere(0);
+        Message(HeadlightsOn?TEXT("Headlights ON"):TEXT("Headlights OFF"));
+    }
+    if(press(EKeys::G)){
+        const uint8 nextW=(static_cast<uint8>(Career.Weather)+1)%3;
+        Career.Weather=static_cast<EWeatherType>(nextW);
+        UpdateAtmosphere(0);
+        Message(FString::Printf(TEXT("Weather: %s"),*FCareerState::WeatherName(Career.Weather)));
+    }
+    if(press(EKeys::N)){
+        double curH=fmod(Career.TimeOfDayHours,24.0);
+        if(curH<0.0) curH+=24.0;
+        const TCHAR* timeLabel=TEXT("10:30  Morning");
+        if(curH<14.0){ Career.TimeOfDayHours=16.5; timeLabel=TEXT("16:30  Late Afternoon"); }
+        else if(curH<18.0){ Career.TimeOfDayHours=19.1; timeLabel=TEXT("19:06  Dusk"); }
+        else if(curH<21.0){ Career.TimeOfDayHours=21.8; timeLabel=TEXT("21:48  Night"); }
+        else{ Career.TimeOfDayHours=10.5; timeLabel=TEXT("10:30  Morning"); }
+        UpdateAtmosphere(0);
+        Message(FString::Printf(TEXT("Time: %s"),timeLabel));
+    }
     double turn=(key(EKeys::D)||key(EKeys::Right))-(key(EKeys::A)||key(EKeys::Left));
     const double stick=axis(EKeys::Gamepad_LeftX);
     if(fabs(stick)>.1)turn=FMath::Sign(stick)*pow((fabs(stick)-.1)/.9,1.6);
@@ -868,6 +1185,7 @@ void AHaulDriver::Tick(float dt)
     while(Remainder>=step){Advance(step,gas,brake,turn);Remainder-=step;}
     UpdateTraffic(FMath::Min(dt,.1f));
     UpdateView(dt);
+    UpdateAtmosphere(dt);
     UpdateRouteGuide();
     UpdateSound(gas,brake);
 
@@ -920,10 +1238,16 @@ void AHaulDriver::TestDrive()
         bSuspendUpkeep=false;
         const bool careerTrafficOK=TestCareerAndUpkeep();
         ok &= careerTrafficOK;
+        const bool worldSysOK=TestRegionalAndWorldSystems();
+        ok &= worldSysOK;
         UE_LOG(LogTemp,Display,TEXT("HAUL_TEST %s peak %.1f mph brake reverse steer reset hold"),ok?TEXT("PASS"):TEXT("FAIL"),peak*2.23694);
         Career.ResetNewCareer();
+        Career.Weather=EWeatherType::Clear;
+        Career.TimeOfDayHours=10.5;
+        HeadlightsManualOverride=false;
         TrailerLoaded=false;
         ResetRig();
+        UpdateAtmosphere(0);
         NoticeTime=0;
         Outside=true;Pan=-29;
     }
@@ -989,7 +1313,111 @@ void AHaulDriver::TestDrive()
         UpdateRouteGuide();
     }
     if(Frame==1092)snap(TEXT("RivertonMill"));
-    if(Frame==1102)FPlatformMisc::RequestExit(false);
+
+    // Milestone 4 & 5 visual verification captures: PineCreekMill, RidgeCutoff, RainDrive, DuskHeadlights
+    if(Frame==1096){
+        ShowBoard=false;
+        Career.ResetNewCareer();
+        Career.Weather=EWeatherType::Clear;
+        Career.TimeOfDayHours=10.5;
+        HeadlightsManualOverride=false;
+        FString msg;
+        Career.AcceptOffer(3,msg);
+        Career.TryLoadAtFacility(EFacilityId::PineCreek,true,true,msg);
+        TrailerAttached=true;
+        TrailerLoaded=true;
+        ResetRig();
+        Rear=V(-600,-18450,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=PI;
+        TrailerPitch=0;
+        DoorTimer=0;
+        NoticeTime=0;
+        Outside=true;Pan=142;Tilt=-5;
+        UpdateAtmosphere(0);
+        UpdateView(0);
+        UpdateRouteGuide();
+    }
+    if(Frame==1122)snap(TEXT("PineCreekMill"));
+
+    if(Frame==1126){
+        Career.ResetNewCareer();
+        Career.Weather=EWeatherType::Clear;
+        Career.TimeOfDayHours=10.5;
+        HeadlightsManualOverride=false;
+        FString msg;
+        Career.AcceptOffer(1,msg);
+        Career.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+        TrailerAttached=true;
+        TrailerLoaded=true;
+        ResetRig();
+        Rear=V(52600,204,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=0;
+        TrailerPitch=0;
+        Speed=8.5;Gear=5;Rpm=1400;
+        DoorTimer=0;
+        NoticeTime=0;
+        Outside=true;Pan=-12;Tilt=-7;
+        UpdateAtmosphere(0);
+        UpdateView(0);
+        UpdateRouteGuide();
+    }
+    if(Frame==1152)snap(TEXT("RidgeCutoff"));
+
+    if(Frame==1156){
+        Career.ResetNewCareer();
+        Career.Weather=EWeatherType::Rain;
+        Career.TimeOfDayHours=14.0;
+        HeadlightsManualOverride=false;
+        WiperPhase=0.0;
+        TrailerAttached=true;
+        TrailerLoaded=false;
+        ResetRig();
+        Rear=V(24000,204,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=0;
+        TrailerPitch=0;
+        Speed=11.5;Gear=5;Rpm=1480;
+        DoorTimer=0;
+        NoticeTime=0;
+        Outside=false;Pan=0;Tilt=0;
+        UpdateAtmosphere(0);
+        UpdateView(0);
+        UpdateRouteGuide();
+    }
+    if(Frame==1188)snap(TEXT("RainDrive"));
+
+    if(Frame==1192){
+        Career.ResetNewCareer();
+        Career.Weather=EWeatherType::Clear;
+        Career.TimeOfDayHours=19.35;
+        HeadlightsManualOverride=false;
+        TrailerAttached=true;
+        TrailerLoaded=false;
+        ResetRig();
+        Rear=V(74400,-14204,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=PI;
+        TrailerPitch=0;
+        Speed=9.0;Gear=5;Rpm=1380;
+        DoorTimer=0;
+        NoticeTime=0;
+        Outside=false;Pan=0;Tilt=0;
+        UpdateAtmosphere(0);
+        UpdateView(0);
+        UpdateRouteGuide();
+    }
+    if(Frame==1222)snap(TEXT("DuskHeadlights"));
+
+    if(Frame==1226){
+        Career.Weather=EWeatherType::Clear;
+        Career.TimeOfDayHours=10.5;
+        HeadlightsManualOverride=false;
+        UpdateAtmosphere(0);
+    }
+    if(Frame==1232)FPlatformMisc::RequestExit(false);
+    UpdateAtmosphere(1./60.);
     UpdateView(1./60.);
     UpdateRouteGuide();
 }
@@ -1163,7 +1591,9 @@ bool AHaulDriver::TestLoadComparison()
     const double speed35=35./2.23694;
     constexpr double dt=1./120.;
     const bool prevSuspend=bSuspendUpkeep;
+    const EWeatherType prevWeather=Career.Weather;
     bSuspendUpkeep=true;
+    Career.Weather=EWeatherType::Clear;
 
     auto setup=[&](int cfg,V pos,double initSpeed,int initGear,double initRpm){
         TrailerLoaded=(cfg==2);
@@ -1274,8 +1704,226 @@ bool AHaulDriver::TestLoadComparison()
 
     TrailerLoaded=false;
     ResetRig();
+    Career.Weather=prevWeather;
     bSuspendUpkeep=prevSuspend;
     return weightOK && trailerOK;
+}
+
+bool AHaulDriver::TestRegionalAndWorldSystems()
+{
+    const FString worldSavePath=FPaths::ProjectSavedDir()/TEXT("TestWorldSave.json");
+    const FString worldSaveBak=worldSavePath+TEXT(".bak");
+    const FString worldSaveTmp=worldSavePath+TEXT(".tmp");
+    auto cleanupFiles=[&](){
+        IFileManager::Get().Delete(*worldSavePath,false,true,true);
+        IFileManager::Get().Delete(*worldSaveBak,false,true,true);
+        IFileManager::Get().Delete(*worldSaveTmp,false,true,true);
+    };
+    cleanupFiles();
+
+    const FCareerState savedCareer=Career;
+    const V savedRear=Rear;
+    const double savedHeading=Heading;
+    const V savedTrailerPos=TrailerPos;
+    const double savedTrailerHeading=TrailerHeading;
+    const bool savedAttached=TrailerAttached;
+    const bool savedLoaded=TrailerLoaded;
+    const bool savedSuspend=bSuspendUpkeep;
+    const bool savedManualLights=HeadlightsManualOverride;
+    const bool savedLights=HeadlightsOn;
+    const bool savedOverweight=OverweightBridgeWarning;
+    const double savedOverweightCD=OverweightWearCooldown;
+
+    FString msg,status;
+
+    // 1. HAUL_ROUTES: VT 14 cutoff geometry, Pine Creek Sawmill, Hank's pull-off, and 72,000 lb bridge check
+    const bool cutoffOK=OnRidgeCutoff(V(55200,-3500,0)) && OnRidgeCutoff(V(55200,-12500,0));
+    const bool bridgeOK=OnCutoffBridge(V(55200,-7000,0)) && SurfaceAt(V(55200,-5600,0))==ESurface::BridgeSeam;
+    const bool gravelOK=OnCutoffGravel(V(55200,-3500,0)) && !OnCutoffGravel(V(55200,-7000,0)) && SurfaceAt(V(55200,-3500,0))==ESurface::Gravel;
+    const bool pineOK=InPineCreekYard(V(0,-17000,0)) && InPineCreekBay(V(-1100,-18450,0)) && OnPineCreekGravel(V(0,-15000,0));
+    const bool roadsideOK=InRoadsideEventZone(V(12500,-14880,0)) && SurfaceAt(V(12500,-14880,0))==ESurface::Gravel;
+
+    // Heavy load (>72,000 lb = 32,700 kg) triggers bridge warning & wear; legal load (71,000 lb = 32,210 kg) does not.
+    Career.ResetNewCareer();
+    Career.Weather=EWeatherType::Clear;
+    Career.AcceptOffer(1,msg); // Heavy Mill Valve & Bearing Kits (21,500 kg -> 36,470 kg gross)
+    Career.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    TrailerAttached=true;
+    TrailerLoaded=true;
+    bSuspendUpkeep=false;
+    Rear=V(55200,-6800,0);
+    Heading=-PI*0.5;
+    TrailerPos=Rear;
+    TrailerHeading=Heading;
+    Speed=0; Steer=0; Parked=true;
+    OverweightWearCooldown=0.;
+    const double wearBeforeBridge=Career.Wear;
+    Advance(1./120.,0.,0.,0.);
+    const bool heavyWarnOK=OverweightBridgeWarning && (Career.Wear>wearBeforeBridge+0.02);
+
+    Career.ResetNewCareer();
+    Career.AcceptOffer(0,msg); // Crated Replacement Parts (17,240 kg -> 32,210 kg gross <= 32,700 kg)
+    Career.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    TrailerAttached=true;
+    TrailerLoaded=true;
+    Rear=V(55200,-6800,0);
+    Heading=-PI*0.5;
+    TrailerPos=Rear;
+    TrailerHeading=Heading;
+    OverweightWearCooldown=0.;
+    Advance(1./120.,0.,0.,0.);
+    const bool legalBridgeOK=!OverweightBridgeWarning;
+
+    const bool routesOK=cutoffOK && bridgeOK && gravelOK && pineOK && roadsideOK && heavyWarnOK && legalBridgeOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_ROUTES %s cutoff=%d bridge=%d gravel=%d pine=%d roadside=%d heavyWarn=%d legalOk=%d"),
+        routesOK?TEXT("PASS"):TEXT("FAIL"),
+        cutoffOK?1:0,bridgeOK?1:0,gravelOK?1:0,pineOK?1:0,roadsideOK?1:0,heavyWarnOK?1:0,legalBridgeOK?1:0);
+
+    // 2. HAUL_ECONOMY: 3-facility supply chain, stock bands, boosted Return Paper haul, Pine Creek lumber, persistence
+    FCareerState e;
+    e.ResetNewCareer();
+    bool econOK=(e.Offers.Num()==4 && e.RivertonPartsStock==EStockBand::Low && e.RivertonPaperStock==EStockBand::Low);
+    econOK &= e.AcceptOffer(0,msg);
+    econOK &= e.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    econOK &= e.TryUnloadAtFacility(EFacilityId::Riverton,true,false,true,msg);
+    const bool partsToNorm=(e.RivertonPartsStock==EStockBand::Normal && e.RivertonPaperStock==EStockBand::Normal);
+    econOK &= partsToNorm;
+
+    const int32 paperOfferPay=(e.Offers.Num()>=3)?e.Offers[2].BasePay:0;
+    const bool paperBoosted=(e.Offers.Num()>=3 && e.Offers[2].IsReturnHaul &&
+                             e.Offers[2].OriginId==EFacilityId::Riverton &&
+                             e.Offers[2].DestId==EFacilityId::Millhaven &&
+                             paperOfferPay==550);
+    econOK &= paperBoosted;
+    const int32 cashBeforePaper=e.Cash;
+    econOK &= e.AcceptOffer(2,msg);
+    econOK &= !e.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg); // wrong yard rejected
+    econOK &= e.TryLoadAtFacility(EFacilityId::Riverton,true,true,msg);
+    econOK &= e.TryUnloadAtFacility(EFacilityId::Millhaven,true,false,true,msg);
+    econOK &= (e.Cash==cashBeforePaper+550 && e.CompletedJobs==2);
+
+    const int32 cashBeforePine=e.Cash;
+    econOK &= e.AcceptOffer(3,msg);
+    econOK &= (e.ActiveJob.OriginId==EFacilityId::PineCreek && e.ActiveJob.DestId==EFacilityId::Millhaven);
+    econOK &= e.TryLoadAtFacility(EFacilityId::PineCreek,true,true,msg);
+    econOK &= e.TryUnloadAtFacility(EFacilityId::Millhaven,true,false,true,msg);
+    const bool pineDone=(e.CompletedJobs==3 && e.Cash>cashBeforePine && e.Reliability>=115);
+    econOK &= pineDone;
+
+    e.Weather=EWeatherType::Rain;
+    e.TimeOfDayHours=19.25;
+    bool persistOK=e.SaveAtomic(worldSavePath);
+    FCareerState eReload;
+    persistOK &= eReload.LoadWithFallback(worldSavePath,status);
+    persistOK &= (eReload.MillhavenStock==e.MillhavenStock &&
+                  eReload.RivertonPartsStock==e.RivertonPartsStock &&
+                  eReload.RivertonPaperStock==e.RivertonPaperStock &&
+                  eReload.PineCreekTimberStock==e.PineCreekTimberStock &&
+                  eReload.Reliability==e.Reliability &&
+                  eReload.CompletedJobs==e.CompletedJobs &&
+                  eReload.Weather==EWeatherType::Rain &&
+                  fabs(eReload.TimeOfDayHours-19.25)<0.01);
+    econOK &= persistOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_ECONOMY %s offers=%d partsToNorm=%d paperPay=%d pineDone=%d rel=%d persist=%d"),
+        econOK?TEXT("PASS"):TEXT("FAIL"),e.Offers.Num(),partsToNorm?1:0,paperOfferPay,pineDone?1:0,e.Reliability,persistOK?1:0);
+
+    // 3. HAUL_WEATHER: Clear vs Rain 35 mph empty-van braking, Fog density, Dusk/Night auto headlights
+    auto measureStop35=[&](EWeatherType w)->double{
+        Career.ResetNewCareer();
+        Career.Weather=w;
+        bSuspendUpkeep=true;
+        TrailerAttached=true;
+        TrailerLoaded=false;
+        ResetRig();
+        Rear=V(-10000,204,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=TrailerPitch=ArticulationDeg=0;
+        Speed=35./2.23694;
+        Gear=6; Rpm=1670.; Distance=0.;
+        for(int i=0;i<2400 && Speed>.01;i++){
+            Advance(1./120.,0.,1.,0.);
+        }
+        return Distance;
+    };
+    const double clearStopM=measureStop35(EWeatherType::Clear);
+    const double rainStopM=measureStop35(EWeatherType::Rain);
+    const bool wetStopOK=(clearStopM>10. && rainStopM>clearStopM*1.12);
+
+    Career.Weather=EWeatherType::Clear;
+    Career.TimeOfDayHours=10.5;
+    HeadlightsManualOverride=false;
+    UpdateAtmosphere(0);
+    const float clearFog=HeightFogComp?HeightFogComp->FogDensity:0.f;
+    const bool dayLightsOff=!HeadlightsOn;
+
+    Career.Weather=EWeatherType::Fog;
+    UpdateAtmosphere(0);
+    const float fogDensity=HeightFogComp?HeightFogComp->FogDensity:0.f;
+    const bool fogDenseOK=(fogDensity>0.04f && clearFog<0.02f);
+
+    Career.Weather=EWeatherType::Clear;
+    Career.TimeOfDayHours=19.2;
+    HeadlightsManualOverride=false;
+    UpdateAtmosphere(0);
+    const bool duskLightsOn=HeadlightsOn;
+
+    Career.TimeOfDayHours=21.8;
+    UpdateAtmosphere(0);
+    const bool nightLightsOn=HeadlightsOn;
+
+    const bool weatherOK=wetStopOK && fogDenseOK && dayLightsOff && duskLightsOn && nightLightsOn;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_WEATHER %s clearStopM=%.1f rainStopM=%.1f ratio=%.2f fogDensity=%.3f duskLights=%d nightLights=%d"),
+        weatherOK?TEXT("PASS"):TEXT("FAIL"),clearStopM,rainStopM,rainStopM/FMath::Max(0.1,clearStopM),fogDensity,duskLightsOn?1:0,nightLightsOn?1:0);
+
+    // 4. HAUL_EVENTS: Hank's roadside assist (+$125, +10 Rel), 10% loyalty discount at >=115, optional non-blocking
+    FCareerState ev;
+    ev.ResetNewCareer();
+    const int32 evStartCash=ev.Cash;
+    bool eventsOK=(ev.RoadsideEventActive && ev.Reliability==100 && fabs(ev.ServiceDiscountFactor()-1.0)<0.001);
+    eventsOK &= ev.CompleteRoadsideEvent(true,true,msg);
+    const int32 hankPay=ev.Cash-evStartCash;
+    eventsOK &= (hankPay==125 && ev.Reliability==110 && ev.EventsHelped==1 && !ev.RoadsideEventActive);
+    eventsOK &= ev.AcceptOffer(0,msg);
+    eventsOK &= ev.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    eventsOK &= ev.TryUnloadAtFacility(EFacilityId::Riverton,true,false,true,msg);
+    const double disc=ev.ServiceDiscountFactor();
+    eventsOK &= (ev.Reliability>=115 && fabs(disc-0.90)<0.001);
+
+    // Ignoring Hank's event never blocks regular freight
+    FCareerState ign;
+    ign.ResetNewCareer();
+    bool ignoreOK=ign.RoadsideEventActive;
+    ignoreOK &= ign.AcceptOffer(0,msg);
+    ignoreOK &= ign.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    ignoreOK &= ign.TryUnloadAtFacility(EFacilityId::Riverton,true,false,true,msg);
+    ignoreOK &= (ign.CompletedJobs==1 && ign.RoadsideEventActive);
+    eventsOK &= ignoreOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_EVENTS %s hankPay=%d rel=%d discount=%.2f ignoreOk=%d"),
+        eventsOK?TEXT("PASS"):TEXT("FAIL"),hankPay,ev.Reliability,disc,ignoreOK?1:0);
+
+    // Restore prior driver state cleanly
+    Career=savedCareer;
+    Rear=savedRear;
+    Heading=savedHeading;
+    TrailerPos=savedTrailerPos;
+    TrailerHeading=savedTrailerHeading;
+    TrailerAttached=savedAttached;
+    TrailerLoaded=savedLoaded;
+    bSuspendUpkeep=savedSuspend;
+    HeadlightsManualOverride=savedManualLights;
+    HeadlightsOn=savedLights;
+    OverweightBridgeWarning=savedOverweight;
+    OverweightWearCooldown=savedOverweightCD;
+    UpdateAtmosphere(0);
+    UpdateView(0);
+    UpdateRouteGuide();
+    cleanupFiles();
+
+    return routesOK && econOK && weatherOK && eventsOK;
 }
 
 // Follow the right lane by aiming 10 m ahead at 20 mph. This uses the same
@@ -1283,7 +1931,9 @@ bool AHaulDriver::TestLoadComparison()
 bool AHaulDriver::TestCircuit(bool loaded)
 {
     const bool prevSuspend=bSuspendUpkeep;
+    const EWeatherType prevWeather=Career.Weather;
     bSuspendUpkeep=true;
+    Career.Weather=EWeatherType::Clear;
     TrailerLoaded=loaded;
     ResetRig();
     constexpr double r=Radius+204, length=Last-First;
@@ -1310,6 +1960,7 @@ bool AHaulDriver::TestCircuit(bool loaded)
     bool ok=Distance*100>=circuit && worst<110 && !hitAny;
     UE_LOG(LogTemp,Display,TEXT("HAUL_CIRCUIT_RUN %s %s %.1f m, max error %.1f cm, max artic %.1f deg, hit=%d"),
         loaded?TEXT("LOADED"):TEXT("EMPTY"),ok?TEXT("PASS"):TEXT("FAIL"),Distance,worst,maxArtic,hitAny?1:0);
+    Career.Weather=prevWeather;
     bSuspendUpkeep=prevSuspend;
     return ok;
 }
@@ -1368,13 +2019,36 @@ void AHaulDriver::TestKeys(APlayerController* pc)
         UE_LOG(LogTemp,Display,TEXT("HAUL_KEYS_RECOVERY %s fuel=%.2f ignition=%d"),recOK?TEXT("PASS"):TEXT("FAIL"),Career.FuelLiters,Ignition?1:0);
     }
 
-    tap(390,EKeys::Escape);
+    // Milestone 4 & 5 input checks: Headlights (K), Weather cycle (G), Time of Day step (N)
+    tap(390,EKeys::K);
+    if(Frame==396){KeysOK &= HeadlightsOn && HeadlightsManualOverride;}
+    tap(398,EKeys::K);
     if(Frame==404){
+        KeysOK &= !HeadlightsOn;
+        HeadlightsManualOverride=false;
+    }
+    tap(406,EKeys::G);
+    if(Frame==410){KeysOK &= Career.Weather==EWeatherType::Fog;}
+    tap(412,EKeys::G);
+    if(Frame==416){KeysOK &= Career.Weather==EWeatherType::Rain;}
+    tap(418,EKeys::G);
+    if(Frame==422){KeysOK &= Career.Weather==EWeatherType::Clear;}
+    tap(424,EKeys::N);
+    if(Frame==428){KeysOK &= Career.TimeOfDayHours>15.0;}
+    tap(430,EKeys::N);
+    if(Frame==434){KeysOK &= Career.TimeOfDayHours>18.5;}
+    tap(436,EKeys::N);
+    if(Frame==440){KeysOK &= Career.TimeOfDayHours>21.0 && HeadlightsOn;}
+    tap(442,EKeys::N);
+    if(Frame==446){KeysOK &= Career.TimeOfDayHours<12.0 && !HeadlightsOn;}
+
+    tap(452,EKeys::Escape);
+    if(Frame==466){
         KeysOK &= ShowHelp;
         FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Controls.png"),true,false);
     }
-    tap(410,EKeys::Escape);
-    if(Frame==435){
+    tap(472,EKeys::Escape);
+    if(Frame==496){
         UE_LOG(LogTemp,Display,TEXT("HAUL_INPUT %s"),(KeysOK && !ShowHelp)?TEXT("PASS"):TEXT("FAIL"));
         FPlatformMisc::RequestExit(false);
     }

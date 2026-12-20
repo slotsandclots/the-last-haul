@@ -130,11 +130,44 @@ inline bool OnBridgeSeam(V p)
 {
     return fabs(p.Y+2*Radius)<=460 && (fabs(p.X-68200)<45 || fabs(p.X-73200)<45);
 }
+inline bool OnRidgeCutoff(V p)
+{
+    if(p.Y>435 || p.Y<-2*Radius-435) return false;
+    const double dx=fabs(p.X-55200);
+    if(dx<435) return true;
+    if(p.Y>-1500 && p.Y<=435 && dx<435+1150*FMath::Clamp(1.-fabs(p.Y)/1500.,0.,1.)) return true;
+    if(p.Y<-2*Radius+1500 && p.Y>=-2*Radius-435 && dx<435+1150*FMath::Clamp(1.-fabs(p.Y+2*Radius)/1500.,0.,1.)) return true;
+    return false;
+}
+inline bool OnCutoffBridge(V p)
+{
+    return fabs(p.X-55200)<480 && p.Y<=-5600 && p.Y>=-8400;
+}
+inline bool OnCutoffGravel(V p)
+{
+    return fabs(p.X-55200)<435 && p.Y<-2000 && p.Y>-12000 && !OnCutoffBridge(p);
+}
+inline bool InPineCreekYard(V p)
+{
+    return p.X>-5200 && p.X<6200 && p.Y<=-2*Radius && p.Y>-2*Radius-5400;
+}
+inline bool OnPineCreekGravel(V p)
+{
+    return p.X>-5200 && p.X<6200 && p.Y<-2*Radius-435 && p.Y>-2*Radius-1700;
+}
+inline bool InPineCreekBay(V p)
+{
+    return p.X>=-3400 && p.X<=1200 && p.Y>=-19050 && p.Y<=-17850;
+}
+inline bool InRoadsideEventZone(V p)
+{
+    return p.X>=10200 && p.X<=14800 && p.Y>=-15600 && p.Y<=-14250;
+}
 inline ESurface SurfaceAt(V p)
 {
-    if(OnBridgeSeam(p)) return ESurface::BridgeSeam;
-    if(OnGravelApron(p)) return ESurface::Gravel;
-    if(RoadDistance(p.X,p.Y)<435 || InMillhavenYard(p) || InRivertonYard(p)) return ESurface::Asphalt;
+    if(OnBridgeSeam(p) || (fabs(p.X-55200)<460 && (fabs(p.Y+5600)<45 || fabs(p.Y+8400)<45))) return ESurface::BridgeSeam;
+    if(OnGravelApron(p) || OnPineCreekGravel(p) || OnCutoffGravel(p) || InRoadsideEventZone(p)) return ESurface::Gravel;
+    if(RoadDistance(p.X,p.Y)<435 || OnRidgeCutoff(p) || OnCutoffBridge(p) || InMillhavenYard(p) || InRivertonYard(p) || InPineCreekYard(p)) return ESurface::Asphalt;
     return ESurface::Dirt;
 }
 inline bool Pavement(V p)

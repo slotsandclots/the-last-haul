@@ -25,6 +25,77 @@ constexpr double DamagePenaltyRate = 2.0;
 constexpr double MaxDamagePenaltyFraction = 0.25;
 constexpr double KmToMiles = 0.621371192;
 constexpr double KgToPounds = 2.20462262;
+constexpr double EconomyRecoveryIntervalHours = 2.0;
+
+EStockBand StepStockUp(EStockBand Band)
+{
+    return static_cast<EStockBand>(FMath::Min(static_cast<int32>(EStockBand::Surplus), static_cast<int32>(Band) + 1));
+}
+
+EStockBand StepStockDown(EStockBand Band, EStockBand MinBand)
+{
+    return static_cast<EStockBand>(FMath::Max(static_cast<int32>(MinBand), static_cast<int32>(Band) - 1));
+}
+
+EStockBand CyclePineCreekStock(EStockBand Band)
+{
+    switch (Band)
+    {
+    case EStockBand::Surplus:
+        return EStockBand::Normal;
+    case EStockBand::Normal:
+        return EStockBand::Low;
+    case EStockBand::Low:
+        return EStockBand::Normal;
+    case EStockBand::Critical:
+    default:
+        return EStockBand::Low;
+    }
+}
+
+EFacilityId InferFacilityIdFromName(const FString& Name, EFacilityId Fallback)
+{
+    if (Name.Contains(TEXT("Pine Creek"), ESearchCase::IgnoreCase))
+    {
+        return EFacilityId::PineCreek;
+    }
+    if (Name.Contains(TEXT("Riverton"), ESearchCase::IgnoreCase))
+    {
+        return EFacilityId::Riverton;
+    }
+    if (Name.Contains(TEXT("Millhaven"), ESearchCase::IgnoreCase))
+    {
+        return EFacilityId::Millhaven;
+    }
+    return Fallback;
+}
+
+EStockBand ParseStockBandField(const TSharedPtr<FJsonObject>& Root, const TCHAR* FieldName, EStockBand DefaultBand)
+{
+    int32 Raw = static_cast<int32>(DefaultBand);
+    if (Root.IsValid() &&
+        Root->TryGetNumberField(FieldName, Raw) &&
+        Raw >= static_cast<int32>(EStockBand::Critical) &&
+        Raw <= static_cast<int32>(EStockBand::Surplus))
+    {
+        return static_cast<EStockBand>(Raw);
+    }
+    return DefaultBand;
+}
+
+double NormalizeTimeOfDay(double Hours)
+{
+    if (!FMath::IsFinite(Hours))
+    {
+        return 10.5;
+    }
+    double Wrapped = FMath::Fmod(Hours, 24.);
+    if (Wrapped < 0.)
+    {
+        Wrapped += 24.;
+    }
+    return Wrapped;
+}
 
 double BaseLitersPerKm(double GrossKg)
 {
@@ -85,6 +156,11 @@ TSharedRef<FJsonObject> ContractToJson(const FContract& Contract)
     Obj->SetNumberField(TEXT("BasePay"), Contract.BasePay);
     Obj->SetNumberField(TEXT("ReverseBonus"), Contract.ReverseBonus);
     Obj->SetBoolField(TEXT("RequiresTrailer"), Contract.RequiresTrailer);
+    Obj->SetNumberField(TEXT("OriginId"), static_cast<int32>(Contract.OriginId));
+    Obj->SetNumberField(TEXT("DestId"), static_cast<int32>(Contract.DestId));
+    Obj->SetStringField(TEXT("Dispatcher"), Contract.Dispatcher);
+    Obj->SetBoolField(TEXT("HeavyRouteOnly"), Contract.HeavyRouteOnly);
+    Obj->SetBoolField(TEXT("IsReturnHaul"), Contract.IsReturnHaul);
     return Obj;
 }
 
@@ -106,6 +182,38 @@ bool JsonToContract(const TSharedPtr<FJsonObject>& Obj, FContract& OutContract)
     Obj->TryGetNumberField(TEXT("BasePay"), Parsed.BasePay);
     Obj->TryGetNumberField(TEXT("ReverseBonus"), Parsed.ReverseBonus);
     Obj->TryGetBoolField(TEXT("RequiresTrailer"), Parsed.RequiresTrailer);
+
+    int32 OriginIdInt = -1;
+    if (Obj->TryGetNumberField(TEXT("OriginId"), OriginIdInt) &&
+        OriginIdInt >= static_cast<int32>(EFacilityId::Millhaven) &&
+        OriginIdInt <= static_cast<int32>(EFacilityId::PineCreek))
+    {
+        Parsed.OriginId = static_cast<EFacilityId>(OriginIdInt);
+    }
+    else
+    {
+        Parsed.OriginId = InferFacilityIdFromName(Parsed.Origin, EFacilityId::Millhaven);
+    }
+
+    int32 DestIdInt = -1;
+    if (Obj->TryGetNumberField(TEXT("DestId"), DestIdInt) &&
+        DestIdInt >= static_cast<int32>(EFacilityId::Millhaven) &&
+        DestIdInt <= static_cast<int32>(EFacilityId::PineCreek))
+    {
+        Parsed.DestId = static_cast<EFacilityId>(DestIdInt);
+    }
+    else
+    {
+        Parsed.DestId = InferFacilityIdFromName(Parsed.Destination, EFacilityId::Riverton);
+    }
+
+    FString ParsedDispatcher;
+    if (Obj->TryGetStringField(TEXT("Dispatcher"), ParsedDispatcher) && !ParsedDispatcher.IsEmpty())
+    {
+        Parsed.Dispatcher = MoveTemp(ParsedDispatcher);
+    }
+    Obj->TryGetBoolField(TEXT("HeavyRouteOnly"), Parsed.HeavyRouteOnly);
+    Obj->TryGetBoolField(TEXT("IsReturnHaul"), Parsed.IsReturnHaul);
 
     Parsed.Id = FMath::Max(0, Parsed.Id);
     if (!FMath::IsFinite(Parsed.CargoMassKg))
@@ -182,6 +290,18 @@ TSharedRef<FJsonObject> CareerToJson(const FCareerState& State)
     Root->SetBoolField(TEXT("SafeTrailerAttached"), State.SafeTrailerAttached);
     Root->SetBoolField(TEXT("SafeLoaded"), State.SafeLoaded);
 
+    Root->SetNumberField(TEXT("MillhavenStock"), static_cast<int32>(State.MillhavenStock));
+    Root->SetNumberField(TEXT("RivertonPartsStock"), static_cast<int32>(State.RivertonPartsStock));
+    Root->SetNumberField(TEXT("RivertonPaperStock"), static_cast<int32>(State.RivertonPaperStock));
+    Root->SetNumberField(TEXT("PineCreekTimberStock"), static_cast<int32>(State.PineCreekTimberStock));
+    Root->SetNumberField(TEXT("Reliability"), State.Reliability);
+    Root->SetBoolField(TEXT("RoadsideEventActive"), State.RoadsideEventActive);
+    Root->SetNumberField(TEXT("EventsHelped"), State.EventsHelped);
+    Root->SetNumberField(TEXT("Weather"), static_cast<int32>(State.Weather));
+    Root->SetNumberField(TEXT("TimeOfDayHours"), State.TimeOfDayHours);
+    Root->SetNumberField(TEXT("JobsSinceLastEvent"), State.JobsSinceLastEvent);
+    Root->SetNumberField(TEXT("EconomyRecoveryHours"), State.EconomyRecoveryHours);
+
     TArray<int32> SortedSettled = State.SettledJobIds.Array();
     SortedSettled.Sort();
     TArray<TSharedPtr<FJsonValue>> SettledArray;
@@ -230,7 +350,9 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
     }
 
     int32 SchemaVersion = 0;
-    if (!Root->TryGetNumberField(TEXT("SchemaVersion"), SchemaVersion) || SchemaVersion != CareerSaveVersion)
+    if (!Root->TryGetNumberField(TEXT("SchemaVersion"), SchemaVersion) ||
+        SchemaVersion < 1 ||
+        SchemaVersion > CareerSaveVersion)
     {
         OutError = TEXT("unsupported schema version");
         return false;
@@ -325,6 +447,51 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
     Root->TryGetBoolField(TEXT("SafeTrailerAttached"), Candidate.SafeTrailerAttached);
     Root->TryGetBoolField(TEXT("SafeLoaded"), Candidate.SafeLoaded);
 
+    Candidate.MillhavenStock = ParseStockBandField(Root, TEXT("MillhavenStock"), EStockBand::Normal);
+    Candidate.RivertonPartsStock = ParseStockBandField(Root, TEXT("RivertonPartsStock"), EStockBand::Low);
+    Candidate.RivertonPaperStock = ParseStockBandField(Root, TEXT("RivertonPaperStock"), EStockBand::Low);
+    Candidate.PineCreekTimberStock = ParseStockBandField(Root, TEXT("PineCreekTimberStock"), EStockBand::Normal);
+
+    int32 ParsedReliability = StartingReliability;
+    if (Root->TryGetNumberField(TEXT("Reliability"), ParsedReliability))
+    {
+        Candidate.Reliability = FMath::Clamp(ParsedReliability, MinReliability, MaxReliability);
+    }
+
+    Root->TryGetBoolField(TEXT("RoadsideEventActive"), Candidate.RoadsideEventActive);
+
+    int32 ParsedEventsHelped = 0;
+    if (Root->TryGetNumberField(TEXT("EventsHelped"), ParsedEventsHelped))
+    {
+        Candidate.EventsHelped = FMath::Max(0, ParsedEventsHelped);
+    }
+
+    int32 ParsedWeatherInt = static_cast<int32>(EWeatherType::Clear);
+    if (Root->TryGetNumberField(TEXT("Weather"), ParsedWeatherInt) &&
+        ParsedWeatherInt >= static_cast<int32>(EWeatherType::Clear) &&
+        ParsedWeatherInt <= static_cast<int32>(EWeatherType::Rain))
+    {
+        Candidate.Weather = static_cast<EWeatherType>(ParsedWeatherInt);
+    }
+
+    double ParsedTimeOfDay = 10.5;
+    if (Root->TryGetNumberField(TEXT("TimeOfDayHours"), ParsedTimeOfDay))
+    {
+        Candidate.TimeOfDayHours = NormalizeTimeOfDay(ParsedTimeOfDay);
+    }
+
+    int32 ParsedJobsSinceEvent = 0;
+    if (Root->TryGetNumberField(TEXT("JobsSinceLastEvent"), ParsedJobsSinceEvent))
+    {
+        Candidate.JobsSinceLastEvent = FMath::Max(0, ParsedJobsSinceEvent);
+    }
+
+    double ParsedRecoveryHours = 0.;
+    if (Root->TryGetNumberField(TEXT("EconomyRecoveryHours"), ParsedRecoveryHours) && FMath::IsFinite(ParsedRecoveryHours))
+    {
+        Candidate.EconomyRecoveryHours = FMath::Max(0., ParsedRecoveryHours);
+    }
+
     int32 MaxSeenJobId = Candidate.NextJobId - 1;
 
     const TArray<TSharedPtr<FJsonValue>>* SettledArray = nullptr;
@@ -389,7 +556,7 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
     }
 
     Candidate.NextJobId = FMath::Max(Candidate.NextJobId, MaxSeenJobId + 1);
-    if (Candidate.Offers.Num() == 0)
+    if (Candidate.Offers.Num() == 0 || (SchemaVersion == 1 && Candidate.Offers.Num() < 4))
     {
         Candidate.RefreshOffers();
     }
@@ -397,6 +564,53 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
     OutState = MoveTemp(Candidate);
     return true;
 }
+}
+
+FString FCareerState::StockBandName(EStockBand Band)
+{
+    switch (Band)
+    {
+    case EStockBand::Critical:
+        return TEXT("Critical");
+    case EStockBand::Low:
+        return TEXT("Low");
+    case EStockBand::Normal:
+        return TEXT("Normal");
+    case EStockBand::Surplus:
+        return TEXT("Surplus");
+    default:
+        return TEXT("Normal");
+    }
+}
+
+FString FCareerState::FacilityName(EFacilityId Id)
+{
+    switch (Id)
+    {
+    case EFacilityId::Millhaven:
+        return TEXT("Millhaven Freight Co-op");
+    case EFacilityId::Riverton:
+        return TEXT("Riverton Paper Mill");
+    case EFacilityId::PineCreek:
+        return TEXT("Pine Creek Sawmill");
+    default:
+        return TEXT("Millhaven Freight Co-op");
+    }
+}
+
+FString FCareerState::WeatherName(EWeatherType W)
+{
+    switch (W)
+    {
+    case EWeatherType::Clear:
+        return TEXT("Clear Autumn");
+    case EWeatherType::Fog:
+        return TEXT("River Fog");
+    case EWeatherType::Rain:
+        return TEXT("Autumn Rain");
+    default:
+        return TEXT("Clear Autumn");
+    }
 }
 
 FCareerState::FCareerState()
@@ -431,6 +645,18 @@ void FCareerState::ResetNewCareer()
     SafeTrailerAttached = true;
     SafeLoaded = false;
 
+    MillhavenStock = EStockBand::Normal;
+    RivertonPartsStock = EStockBand::Low;
+    RivertonPaperStock = EStockBand::Low;
+    PineCreekTimberStock = EStockBand::Normal;
+    Reliability = StartingReliability;
+    RoadsideEventActive = true;
+    EventsHelped = 0;
+    Weather = EWeatherType::Clear;
+    TimeOfDayHours = 10.5;
+    JobsSinceLastEvent = 0;
+    EconomyRecoveryHours = 0.;
+
     RefreshOffers();
 }
 
@@ -449,46 +675,83 @@ void FCareerState::RefreshOffers()
         return NextJobId++;
     };
 
-    Offers.Empty(3);
+    Offers.Empty(4);
 
-    FContract Standard;
-    Standard.Id = AllocJobId();
-    Standard.Title = TEXT("Millhaven Freight Co-op -> Riverton Paper Mill");
-    Standard.Origin = TEXT("Millhaven Freight Co-op");
-    Standard.Destination = TEXT("Riverton Paper Mill");
-    Standard.CargoName = TEXT("Crated Replacement Parts");
-    Standard.CargoMassKg = 17240.;
-    Standard.DistanceMi = 1.42;
-    Standard.BasePay = 450;
-    Standard.ReverseBonus = 150;
-    Standard.RequiresTrailer = true;
-    Offers.Add(MoveTemp(Standard));
+    // [0] Millhaven -> Riverton: Crated Replacement Parts (+$60 urgency when RivertonPartsStock <= Low)
+    FContract Parts;
+    Parts.Id = AllocJobId();
+    Parts.Title = TEXT("Millhaven Freight Co-op -> Riverton Paper Mill");
+    Parts.OriginId = EFacilityId::Millhaven;
+    Parts.DestId = EFacilityId::Riverton;
+    Parts.Origin = FacilityName(Parts.OriginId);
+    Parts.Destination = FacilityName(Parts.DestId);
+    Parts.CargoName = TEXT("Crated Replacement Parts");
+    Parts.CargoMassKg = 17240.;
+    Parts.DistanceMi = 1.42;
+    Parts.BasePay = 450 + (RivertonPartsStock <= EStockBand::Low ? 60 : 0);
+    Parts.ReverseBonus = 150;
+    Parts.RequiresTrailer = true;
+    Parts.Dispatcher = TEXT("Marge Callahan");
+    Parts.HeavyRouteOnly = false;
+    Parts.IsReturnHaul = false;
+    Offers.Add(MoveTemp(Parts));
 
+    // [1] Millhaven -> Riverton: Heavy Mill Valve & Bearing Kits (US 2 Valley only, >72,000 lb gross)
     FContract Heavy;
     Heavy.Id = AllocJobId();
     Heavy.Title = TEXT("Millhaven Co-op -> Riverton Mill (Heavy)");
-    Heavy.Origin = TEXT("Millhaven Freight Co-op");
-    Heavy.Destination = TEXT("Riverton Paper Mill");
+    Heavy.OriginId = EFacilityId::Millhaven;
+    Heavy.DestId = EFacilityId::Riverton;
+    Heavy.Origin = FacilityName(Heavy.OriginId);
+    Heavy.Destination = FacilityName(Heavy.DestId);
     Heavy.CargoName = TEXT("Heavy Mill Valve & Bearing Kits");
     Heavy.CargoMassKg = 21500.;
     Heavy.DistanceMi = 1.42;
     Heavy.BasePay = 540;
     Heavy.ReverseBonus = 160;
     Heavy.RequiresTrailer = true;
+    Heavy.Dispatcher = TEXT("Marge Callahan");
+    Heavy.HeavyRouteOnly = true;
+    Heavy.IsReturnHaul = false;
     Offers.Add(MoveTemp(Heavy));
 
-    FContract Light;
-    Light.Id = AllocJobId();
-    Light.Title = TEXT("Millhaven Co-op -> Riverton Mill (Light)");
-    Light.Origin = TEXT("Millhaven Freight Co-op");
-    Light.Destination = TEXT("Riverton Paper Mill");
-    Light.CargoName = TEXT("Shop Tools & Electrical Spares");
-    Light.CargoMassKg = 11800.;
-    Light.DistanceMi = 1.42;
-    Light.BasePay = 380;
-    Light.ReverseBonus = 120;
-    Light.RequiresTrailer = true;
-    Offers.Add(MoveTemp(Light));
+    // [2] Riverton -> Millhaven (RETURN HAUL): Boxed Paper & Pulp Rolls (+$90 boosted to $550 when RivertonPaperStock >= Normal)
+    FContract ReturnPaper;
+    ReturnPaper.Id = AllocJobId();
+    ReturnPaper.Title = TEXT("Riverton Paper Mill -> Millhaven Co-op (Return)");
+    ReturnPaper.OriginId = EFacilityId::Riverton;
+    ReturnPaper.DestId = EFacilityId::Millhaven;
+    ReturnPaper.Origin = FacilityName(ReturnPaper.OriginId);
+    ReturnPaper.Destination = FacilityName(ReturnPaper.DestId);
+    ReturnPaper.CargoName = TEXT("Boxed Paper & Pulp Rolls");
+    ReturnPaper.CargoMassKg = 14500.;
+    ReturnPaper.DistanceMi = 1.42;
+    ReturnPaper.BasePay = 460 + (RivertonPaperStock >= EStockBand::Normal ? 90 : 0);
+    ReturnPaper.ReverseBonus = 140;
+    ReturnPaper.RequiresTrailer = true;
+    ReturnPaper.Dispatcher = TEXT("Riverton Mill Dispatch");
+    ReturnPaper.HeavyRouteOnly = false;
+    ReturnPaper.IsReturnHaul = true;
+    Offers.Add(MoveTemp(ReturnPaper));
+
+    // [3] Pine Creek -> Millhaven: Bundled Cedar Lumber & Mill Shims (+$50 when MillhavenStock <= Low)
+    FContract Lumber;
+    Lumber.Id = AllocJobId();
+    Lumber.Title = TEXT("Pine Creek Sawmill -> Millhaven Co-op");
+    Lumber.OriginId = EFacilityId::PineCreek;
+    Lumber.DestId = EFacilityId::Millhaven;
+    Lumber.Origin = FacilityName(Lumber.OriginId);
+    Lumber.Destination = FacilityName(Lumber.DestId);
+    Lumber.CargoName = TEXT("Bundled Cedar Lumber & Mill Shims");
+    Lumber.CargoMassKg = 15400.;
+    Lumber.DistanceMi = 0.85;
+    Lumber.BasePay = 430 + (MillhavenStock <= EStockBand::Low ? 50 : 0);
+    Lumber.ReverseBonus = 120;
+    Lumber.RequiresTrailer = true;
+    Lumber.Dispatcher = TEXT("Pine Creek Timber");
+    Lumber.HeavyRouteOnly = false;
+    Lumber.IsReturnHaul = false;
+    Offers.Add(MoveTemp(Lumber));
 }
 
 bool FCareerState::AcceptOffer(int32 OfferIndex, FString& OutMessage)
@@ -501,7 +764,7 @@ bool FCareerState::AcceptOffer(int32 OfferIndex, FString& OutMessage)
 
     if (!Offers.IsValidIndex(OfferIndex))
     {
-        OutMessage = TEXT("Select a valid freight contract (1-3)");
+        OutMessage = FString::Printf(TEXT("Select a valid freight contract (1-%d)"), FMath::Max(1, Offers.Num()));
         return false;
     }
 
@@ -521,7 +784,11 @@ bool FCareerState::AcceptOffer(int32 OfferIndex, FString& OutMessage)
 
     Stage = EJobStage::Accepted;
     JobStartWear = Wear;
-    OutMessage = FString::Printf(TEXT("Accepted #%d: %s   /   Load at Millhaven bay (E)"), ActiveJob.Id, *ActiveJob.CargoName);
+    OutMessage = FString::Printf(
+        TEXT("Accepted #%d: %s   /   Load at %s (E)"),
+        ActiveJob.Id,
+        *ActiveJob.CargoName,
+        *FacilityName(ActiveJob.OriginId));
     return true;
 }
 
@@ -544,7 +811,7 @@ bool FCareerState::CancelActiveJob(FString& OutMessage)
     return true;
 }
 
-bool FCareerState::TryLoadAtOrigin(bool bTrailerAttached, bool bInLoadBay, bool bStopped, FString& OutMessage)
+bool FCareerState::TryLoadAtFacility(EFacilityId AtFacility, bool bTrailerAttached, bool bStopped, FString& OutMessage)
 {
     if (Stage == EJobStage::None)
     {
@@ -554,13 +821,13 @@ bool FCareerState::TryLoadAtOrigin(bool bTrailerAttached, bool bInLoadBay, bool 
 
     if (Stage == EJobStage::Loaded)
     {
-        OutMessage = TEXT("Cargo already loaded   /   Deliver to Riverton Paper Mill");
+        OutMessage = FString::Printf(TEXT("Cargo already loaded   /   Deliver to %s"), *FacilityName(ActiveJob.DestId));
         return false;
     }
 
     if (!bStopped)
     {
-        OutMessage = TEXT("Come to a complete stop inside the Millhaven Loading Bay");
+        OutMessage = FString::Printf(TEXT("Come to a complete stop inside the %s bay"), *FacilityName(ActiveJob.OriginId));
         return false;
     }
 
@@ -570,28 +837,43 @@ bool FCareerState::TryLoadAtOrigin(bool bTrailerAttached, bool bInLoadBay, bool 
         return false;
     }
 
-    if (!bInLoadBay)
+    if (AtFacility != ActiveJob.OriginId)
     {
-        OutMessage = TEXT("Pull into the Millhaven Loading Bay to load cargo");
+        OutMessage = FString::Printf(
+            TEXT("Wrong yard (%s)   /   Load this contract at %s"),
+            *FacilityName(AtFacility),
+            *FacilityName(ActiveJob.OriginId));
         return false;
     }
 
     Stage = EJobStage::Loaded;
     SafeLoaded = true;
     OutMessage = FString::Printf(
-        TEXT("Loaded %s (%.0f lb)   /   Deliver to Riverton Mill"),
+        TEXT("Loaded %s (%.0f lb)   /   Deliver to %s"),
         *ActiveJob.CargoName,
-        ActiveJob.CargoMassKg * KgToPounds);
+        ActiveJob.CargoMassKg * KgToPounds,
+        *FacilityName(ActiveJob.DestId));
     return true;
 }
 
-bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay, bool bInReverseBay, bool bStopped, FString& OutMessage)
+bool FCareerState::TryLoadAtOrigin(bool bTrailerAttached, bool bInLoadBay, bool bStopped, FString& OutMessage)
+{
+    if (Stage == EJobStage::Accepted && bStopped && (!ActiveJob.RequiresTrailer || bTrailerAttached) && !bInLoadBay)
+    {
+        OutMessage = FString::Printf(TEXT("Pull into the %s Loading Bay to load cargo"), *FacilityName(ActiveJob.OriginId));
+        return false;
+    }
+
+    return TryLoadAtFacility(ActiveJob.OriginId, bTrailerAttached, bStopped, OutMessage);
+}
+
+bool FCareerState::TryUnloadAtFacility(EFacilityId AtFacility, bool bTrailerAttached, bool bInReverseBay, bool bStopped, FString& OutMessage)
 {
     if (Stage != EJobStage::Loaded)
     {
         if (Stage == EJobStage::Accepted)
         {
-            OutMessage = TEXT("Load cargo at Millhaven Loading Bay before delivering");
+            OutMessage = FString::Printf(TEXT("Load cargo at %s before delivering"), *FacilityName(ActiveJob.OriginId));
         }
         else
         {
@@ -608,7 +890,7 @@ bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay
 
     if (!bStopped)
     {
-        OutMessage = TEXT("Come to a complete stop inside a Riverton delivery bay");
+        OutMessage = FString::Printf(TEXT("Come to a complete stop inside a %s delivery bay"), *FacilityName(ActiveJob.DestId));
         return false;
     }
 
@@ -618,9 +900,12 @@ bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay
         return false;
     }
 
-    if (!bInPullBay && !bInReverseBay)
+    if (AtFacility != ActiveJob.DestId)
     {
-        OutMessage = TEXT("Park in the Riverton Pull-Through or Reverse Bay to unload");
+        OutMessage = FString::Printf(
+            TEXT("Wrong yard (%s)   /   Deliver this load to %s"),
+            *FacilityName(AtFacility),
+            *FacilityName(ActiveJob.DestId));
         return false;
     }
 
@@ -640,9 +925,44 @@ bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay
         : 0;
     const int32 TotalPaid = FMath::Max(0, Base + Bonus - DamagePenalty);
 
+    const EFacilityId DeliveredOrigin = ActiveJob.OriginId;
+    const EFacilityId DeliveredDest = ActiveJob.DestId;
+    const bool bDeliveredReturn = ActiveJob.IsReturnHaul;
+
     SettledJobIds.Add(ActiveJob.Id);
     ++CompletedJobs;
     Cash += TotalPaid;
+
+    // Update regional 3-facility industry chain stock bands
+    if (DeliveredDest == EFacilityId::Riverton)
+    {
+        RivertonPartsStock = StepStockUp(RivertonPartsStock);
+        RivertonPaperStock = StepStockUp(RivertonPaperStock);
+    }
+    else if (DeliveredOrigin == EFacilityId::PineCreek)
+    {
+        MillhavenStock = StepStockUp(MillhavenStock);
+        PineCreekTimberStock = CyclePineCreekStock(PineCreekTimberStock);
+    }
+    else if (DeliveredDest == EFacilityId::Millhaven && (bDeliveredReturn || DeliveredOrigin == EFacilityId::Riverton))
+    {
+        MillhavenStock = StepStockUp(MillhavenStock);
+        RivertonPaperStock = StepStockDown(RivertonPaperStock, EStockBand::Low);
+    }
+
+    // Clean delivery increases dispatcher & mechanic reliability
+    if (DamagePenalty == 0)
+    {
+        Reliability = FMath::Clamp(Reliability + 5, MinReliability, MaxReliability);
+    }
+
+    // Re-arm roadside encounter every 2 completed jobs once cleared
+    ++JobsSinceLastEvent;
+    if (!RoadsideEventActive && JobsSinceLastEvent >= 2)
+    {
+        RoadsideEventActive = true;
+        JobsSinceLastEvent = 0;
+    }
 
     LastReceipt.JobId = ActiveJob.Id;
     LastReceipt.CargoName = ActiveJob.CargoName;
@@ -676,6 +996,94 @@ bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay
     }
 
     return true;
+}
+
+bool FCareerState::TryUnloadAtDestination(bool bTrailerAttached, bool bInPullBay, bool bInReverseBay, bool bStopped, FString& OutMessage)
+{
+    if (Stage == EJobStage::Loaded &&
+        ActiveJob.Id > 0 &&
+        !SettledJobIds.Contains(ActiveJob.Id) &&
+        bStopped &&
+        (!ActiveJob.RequiresTrailer || bTrailerAttached) &&
+        !bInPullBay &&
+        !bInReverseBay)
+    {
+        OutMessage = FString::Printf(TEXT("Park in a %s delivery bay to unload"), *FacilityName(ActiveJob.DestId));
+        return false;
+    }
+
+    return TryUnloadAtFacility(ActiveJob.DestId, bTrailerAttached, bInReverseBay, bStopped, OutMessage);
+}
+
+bool FCareerState::CompleteRoadsideEvent(bool bStopped, bool bInZone, FString& OutMessage)
+{
+    if (!RoadsideEventActive)
+    {
+        OutMessage = TEXT("No active roadside assist needed here");
+        return false;
+    }
+
+    if (!bStopped)
+    {
+        OutMessage = TEXT("Come to a complete stop in the pull-off to help Hank");
+        return false;
+    }
+
+    if (!bInZone)
+    {
+        OutMessage = TEXT("Pull into Hank Thibodeau's pull-off to assist");
+        return false;
+    }
+
+    Cash += RoadsideEventReward;
+    Reliability = FMath::Min(MaxReliability, Reliability + 10);
+    ++EventsHelped;
+    RoadsideEventActive = false;
+    JobsSinceLastEvent = 0;
+    OutMessage = TEXT("Helped Hank Thibodeau patch his air line   /   +$125 & +10 Reliability");
+    return true;
+}
+
+void FCareerState::TickEconomy(double DeltaHours)
+{
+    if (!FMath::IsFinite(DeltaHours) || DeltaHours <= 0.)
+    {
+        return;
+    }
+
+    const bool bAnyCritical =
+        MillhavenStock == EStockBand::Critical ||
+        RivertonPartsStock == EStockBand::Critical ||
+        RivertonPaperStock == EStockBand::Critical ||
+        PineCreekTimberStock == EStockBand::Critical;
+
+    if (!bAnyCritical)
+    {
+        EconomyRecoveryHours = 0.;
+        return;
+    }
+
+    EconomyRecoveryHours += DeltaHours;
+    if (EconomyRecoveryHours >= EconomyRecoveryIntervalHours)
+    {
+        EconomyRecoveryHours = 0.;
+        if (MillhavenStock == EStockBand::Critical)
+        {
+            MillhavenStock = EStockBand::Low;
+        }
+        if (RivertonPartsStock == EStockBand::Critical)
+        {
+            RivertonPartsStock = EStockBand::Low;
+        }
+        if (RivertonPaperStock == EStockBand::Critical)
+        {
+            RivertonPaperStock = EStockBand::Low;
+        }
+        if (PineCreekTimberStock == EStockBand::Critical)
+        {
+            PineCreekTimberStock = EStockBand::Low;
+        }
+    }
 }
 
 void FCareerState::ConsumeFuelAndWear(double DistanceMeters, double Throttle, double GrossKg, double dt)
@@ -720,19 +1128,28 @@ bool FCareerState::Refuel(FString& OutMessage)
         return false;
     }
 
+    const double Discount = ServiceDiscountFactor();
+    const double EffectivePrice = DieselPricePerLiter * Discount;
     const double NeededLiters = FMath::Max(0., Capacity - FuelLiters);
-    const int32 FullCost = FMath::Max(1, FMath::RoundToInt32(NeededLiters * DieselPricePerLiter));
+    const int32 FullCost = EstimatedRefuelCost();
 
     if (Cash >= FullCost)
     {
         Cash -= FullCost;
         FuelLiters = Capacity;
-        OutMessage = FString::Printf(TEXT("Refueled %.0f L diesel for $%d (Tank full)"), NeededLiters, FullCost);
+        if (Discount < 0.999)
+        {
+            OutMessage = FString::Printf(TEXT("Refueled %.0f L diesel for $%d (10%% loyalty discount)"), NeededLiters, FullCost);
+        }
+        else
+        {
+            OutMessage = FString::Printf(TEXT("Refueled %.0f L diesel for $%d (Tank full)"), NeededLiters, FullCost);
+        }
         return true;
     }
 
     const int32 Spent = Cash;
-    const double BoughtLiters = FMath::Min(NeededLiters, static_cast<double>(Spent) / DieselPricePerLiter);
+    const double BoughtLiters = FMath::Min(NeededLiters, static_cast<double>(Spent) / EffectivePrice);
     Cash = 0;
     FuelLiters = FMath::Clamp(FuelLiters + BoughtLiters, 0., Capacity);
     OutMessage = FString::Printf(TEXT("Partial refuel: +%.0f L diesel for $%d"), BoughtLiters, Spent);
@@ -753,14 +1170,22 @@ bool FCareerState::Repair(FString& OutMessage)
         return false;
     }
 
-    const int32 FullCost = FMath::Max(MinRepairCost, FMath::RoundToInt32(FullRepairCost * Wear));
+    const double Discount = ServiceDiscountFactor();
+    const int32 FullCost = EstimatedRepairCost();
 
     if (Cash >= FullCost)
     {
         Cash -= FullCost;
         Wear = 0.;
         JobStartWear = FMath::Min(JobStartWear, Wear);
-        OutMessage = FString::Printf(TEXT("Repaired truck to 100%% condition for $%d"), FullCost);
+        if (Discount < 0.999)
+        {
+            OutMessage = FString::Printf(TEXT("Repaired truck to 100%% condition for $%d (10%% loyalty discount)"), FullCost);
+        }
+        else
+        {
+            OutMessage = FString::Printf(TEXT("Repaired truck to 100%% condition for $%d"), FullCost);
+        }
         return true;
     }
 
@@ -884,6 +1309,31 @@ double FCareerState::BrakeFactor() const
 double FCareerState::FuelBurnFactor() const
 {
     return HasTurbo ? 1.12 : 1.0;
+}
+
+double FCareerState::ServiceDiscountFactor() const
+{
+    return Reliability >= LoyaltyDiscountReliability ? LoyaltyDiscountFactor : 1.0;
+}
+
+int32 FCareerState::EstimatedRefuelCost() const
+{
+    const double Capacity = FMath::Max(1., FuelCapacityLiters);
+    if (FuelLiters >= Capacity * 0.995)
+    {
+        return 0;
+    }
+    const double NeededLiters = FMath::Max(0., Capacity - FuelLiters);
+    return FMath::Max(1, FMath::RoundToInt32(NeededLiters * DieselPricePerLiter * ServiceDiscountFactor()));
+}
+
+int32 FCareerState::EstimatedRepairCost() const
+{
+    if (Wear <= 0.01)
+    {
+        return 0;
+    }
+    return FMath::Max(MinRepairCost, FMath::RoundToInt32(FullRepairCost * Wear * ServiceDiscountFactor()));
 }
 
 void FCareerState::RecordCheckpoint(FVector Rear, double Heading, FVector TrailerPos, double TrailerHeading, bool bAttached, bool bLoaded)

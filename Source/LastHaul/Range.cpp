@@ -33,6 +33,9 @@ void AHaulDriver::MakeRange()
     fog->SetStartDistance(3800);
     fog->SetFogInscatteringColor(FLinearColor(.61f,.69f,.76f));
     fog->RegisterComponent();
+    SunLight=sun;
+    SkyLightComp=fill;
+    HeightFogComp=fog;
 
     auto block=[&](double x,double y,double sx,double sy){
         Obstacles.Emplace(FVector2D(x-sx/2,y-sy/2),FVector2D(x+sx/2,y+sy/2));
@@ -48,7 +51,7 @@ void AHaulDriver::MakeRange()
         }
     }
     land.Box({33000,-7000,-69},{500000,500000,100},0x72763e);
-    auto segment=[&](V start,V end,V right0,V right1,bool inYard,bool isBridge=false){
+    auto segment=[&](V start,V end,V right0,V right1,bool openRight,bool isBridge=false,bool openLeft=false,bool openCenter=false){
         auto strip=[&](FBatch& b,double y0,double y1,double h,uint32 color){
             V z(0,0,h);
             b.Quad(start+right0*y0+z,end+right1*y0+z,end+right1*y1+z,start+right0*y1+z,color,315);
@@ -57,13 +60,16 @@ void AHaulDriver::MakeRange()
         strip(road,-435,435,0,0x56585a);
         for(double offset:{-300.,-108.,108.,300.})
             strip(road,offset-26,offset+26,.29,0x505153);
-        for(double offset:{-12.,12.})strip(paint,offset-6,offset+6,1.65,0xf4b731);
-        strip(paint,-391,-380,1.65,0xe8dfbf);
-        if(!inYard)strip(paint,380,391,1.65,0xe8dfbf);
+        if(!openCenter)for(double offset:{-12.,12.})strip(paint,offset-6,offset+6,1.65,0xf4b731);
+        if(!openLeft)strip(paint,-391,-380,1.65,0xe8dfbf);
+        if(!openRight)strip(paint,380,391,1.65,0xe8dfbf);
     };
     for(double x=First;x<Last;x+=250){
-        segment(ground(x,0),ground(x+250,0),V::RightVector,V::RightVector,x>=-9500&&x<8750);
-        segment(ground(x+250,-2*Radius),ground(x,-2*Radius),-V::RightVector,-V::RightVector,x>=56000&&x<67000,x>=68250&&x<73000);
+        const bool atCutoff=x>=54000&&x<56500;
+        const bool atCutoffCenter=x>=54750&&x<55750;
+        const bool openWestSouth=(x>=56000&&x<67000)||(x>=-5250&&x<6250)||(x>=10250&&x<14750);
+        segment(ground(x,0),ground(x+250,0),V::RightVector,V::RightVector,x>=-9500&&x<8750,false,atCutoff,atCutoffCenter);
+        segment(ground(x+250,-2*Radius),ground(x,-2*Radius),-V::RightVector,-V::RightVector,openWestSouth,x>=68250&&x<73000,atCutoff,atCutoffCenter);
     }
     for(int side:{-1,1}){
         const V origin(side>0?Last:First,-Radius,0);
@@ -135,6 +141,13 @@ void AHaulDriver::MakeRange()
     sign(67280,-14860,TEXT("GRAVEL APRON"),0x854724,-1);
     sign(19500,-14585,TEXT("YARD    0.2 MI"),0x154f39,-1);
     sign(-6000,-14585,TEXT("BEND  20 MPH"),0x854724,-1);
+    // Advance highway signs for VT 14 Pine Ridge Cutoff, Pine Creek Sawmill, and Hank's US 2 Pull-Off (boards clear of +-435 road edges).
+    sign(53200,780,TEXT("VT 14 CUTOFF  RIVERTON"),0x154f39,1);
+    sign(53950,860,TEXT("BRIDGE LIMIT  36 TONS (72K LB)"),0x854724,1);
+    sign(57100,-13100,TEXT("VT 14 CUTOFF  36T (72K LB) MAX"),0x854724,-1);
+    sign(7600,-14720,TEXT("PINE CREEK TIMBER"),0x154f39,-1);
+    sign(6950,-14860,TEXT("GRAVEL APRON"),0x854724,-1);
+    sign(15250,-14720,TEXT("SCENIC PULL-OFF"),0x5c4632,-1);
     // Iconic New England US 2 / VT 14 route shield signs (all placed at RoadDistance >= 720).
     auto routeShield=[&](double x,double y,FString code,FString dirText,bool isUS,int direction){
         V p=ground(x,y);
@@ -150,7 +163,7 @@ void AHaulDriver::MakeRange()
     };
     routeShield(10200,720,TEXT("US 2"),TEXT("EAST"),true,1);
     routeShield(34500,720,TEXT("VT 14"),TEXT("NORTH"),false,1);
-    routeShield(54500,-14720,TEXT("US 2"),TEXT("WEST"),true,-1);
+    routeShield(53200,-14720,TEXT("US 2"),TEXT("WEST"),true,-1);
     routeShield(29000,-14720,TEXT("VT 14"),TEXT("SOUTH"),false,-1);
 
     // Scenic New England timber post-and-rail roadside guardrails (strictly outside RoadDistance >= 690).
@@ -249,7 +262,7 @@ void AHaulDriver::MakeRange()
     };
     for(double x=9800;x<78700;x+=1600)for(int side:{-1,1}){
         if(side>0 && x<10600)continue;
-        if(side<0 && ((x>55600 && x<67400) || (x>67900 && x<73500)))continue;
+        if(side<0 && ((x>55600 && x<67400) || (x>67900 && x<73500) || (x>=9800 && x<=15200) || (x>=-6400 && x<=7400) || fabs(x-55200)<1200))continue;
         V p=ground(x,side>0?527:-14527,-4);
         props.Box(p+V(0,0,49),{12,12,98},0xd3ccb9);
         props.Box(p+V(0,0,88),{14,14,11},0xf6a339);
@@ -352,8 +365,376 @@ void AHaulDriver::MakeRange()
                 else props.Beam({x0,yTruss,285},{x1,yTruss,28},15,15,0x58666c);
             }
             props.Box({72700,yTruss,156},{18,18,258},0x4b585e);
+            // Warm amber dusk/night bridge lantern fixtures atop the pony-truss posts (zero extra footprint).
+            for(double lx:{68700.,70700.,72700.}){
+                props.Round({lx,yTruss,285},{lx,yTruss,372},7,0x353c3e,8);
+                props.Beam({lx,yTruss,368},{lx,yTruss-side*48.,376},8,8,0x353c3e);
+                props.Box({lx,yTruss-side*50.,376},{30,36,12},0x2c3234);
+                lamps.Round({lx,yTruss-side*50.,350},{lx,yTruss-side*50.,370},12,0xffd782,10);
+            }
             block(70700,-14000.+side*515.,5000,30);
         }
+    }
+
+    // Warm dusk/night yard lantern pole helper (strictly placed outside driving bays & highway lanes).
+    auto yardLamp=[&](double x,double y,double armYawDeg){
+        V lp=ground(x,y);
+        const FRotator rot(0,armYawDeg,0);
+        const V dir=rot.Vector();
+        props.Round(lp,lp+V(0,0,590),13,0x494f4e,10);
+        props.Beam(lp+V(0,0,572),lp+dir*165.+V(0,0,596),11,11,0x494f4e);
+        props.Box(lp+dir*176.+V(0,0,594),{82,42,16},0x333839,rot);
+        lamps.Box(lp+dir*176.+V(0,0,584),{70,32,7},0xffdf94,rot);
+    };
+
+    // VT 14 Pine Ridge Cutoff (X=55200, Y=0..-14000, flat Elevation(55200)==0):
+    // Paved aprons + wide corner flares, gravel central span, 72,000 lb timber/steel bridge, and Pine Ridge Brook.
+    const TArray<FVector2D> brookPts={
+        {50800,-5400},{53100,-6250},{55200,-7000},{57300,-7700},{59800,-8650}
+    };
+    const double brookHW[]={680,760,820,760,640};
+    auto inCutoffStream=[&](double x,double y,double margin)->bool{
+        FVector2D q(x,y);
+        for(int i=0;i+1<brookPts.Num();i++){
+            FVector2D a=brookPts[i], b=brookPts[i+1], ab=b-a;
+            double len2=FVector2D::DistSquared(a,b);
+            double t=len2>1.?FMath::Clamp(FVector2D::DotProduct(q-a,ab)/len2,0.,1.):0.;
+            FVector2D c=a+ab*t;
+            double hw=FMath::Lerp(brookHW[i],brookHW[i+1],t);
+            if(FVector2D::DistSquared(q,c)<FMath::Square(hw+margin)) return true;
+        }
+        return false;
+    };
+    {
+        const double cx=55200.;
+        // Shallow Pine Ridge Brook winding under the VT 14 bridge (Y=-5600..-8400).
+        TArray<V> bPerp;
+        bPerp.SetNum(brookPts.Num());
+        for(int i=0;i<brookPts.Num();i++){
+            FVector2D d=FVector2D::ZeroVector;
+            if(i>0) d+=(brookPts[i]-brookPts[i-1]).GetSafeNormal();
+            if(i+1<brookPts.Num()) d+=(brookPts[i+1]-brookPts[i]).GetSafeNormal();
+            d=d.GetSafeNormal();
+            bPerp[i]=V(-d.Y,d.X,0);
+        }
+        for(int i=0;i+1<brookPts.Num();i++){
+            V a(brookPts[i].X,brookPts[i].Y,0), b(brookPts[i+1].X,brookPts[i+1].Y,0);
+            auto bRibbon=[&](FBatch& batch,double s0,double s1,double z,uint32 col){
+                V dz(0,0,z);
+                batch.Quad(a-bPerp[i]*s0+dz,b-bPerp[i+1]*s1+dz,b+bPerp[i+1]*s1+dz,a+bPerp[i]*s0+dz,col,380);
+            };
+            bRibbon(land,brookHW[i]+240,brookHW[i+1]+240,-5.0,0x7a6f59);
+            bRibbon(water,brookHW[i],brookHW[i+1],-4.0,0x466876);
+            bRibbon(water,brookHW[i]*.52,brookHW[i+1]*.52,-3.7,0x365260);
+        }
+        // Creekside cobbles strictly clear of the VT 14 roadway.
+        for(double bx:{52300.,53500.,54100.,56350.,57200.,58300.}){
+            const double by=-7000.+(bx-55200.)*(-0.35)+((int(bx)%200==0)?780.:-780.);
+            land.Box({bx,by,8},{95,72,34},0x747066,FRotator(6,bx*.1,4));
+        }
+
+        // North & South paved asphalt transition aprons (Y=-2000..-420 and Y=-13580..-12000).
+        auto cutoffPaved=[&](double y0,double y1){
+            land.Quad({cx-530,y0,-3},{cx+530,y0,-3},{cx+530,y1,-3},{cx-530,y1,-3},0xa89475,315);
+            road.Quad({cx-435,y0,.05},{cx+435,y0,.05},{cx+435,y1,.05},{cx-435,y1,.05},0x56585a,315);
+            for(double off:{-300.,-108.,108.,300.})
+                road.Quad({cx+off-26,y0,.32},{cx+off+26,y0,.32},{cx+off+26,y1,.32},{cx+off-26,y1,.32},0x505153,315);
+            for(double off:{-12.,12.})
+                paint.Quad({cx+off-6,y0,1.65},{cx+off+6,y0,1.65},{cx+off+6,y1,1.65},{cx+off-6,y1,1.65},0xf4b731,315);
+        };
+        cutoffPaved(-2000.,-420.);
+        cutoffPaved(-13580.,-12000.);
+        // Straight white edge lines between flare ends and gravel transitions.
+        for(int side:{-1,1}){
+            paint.Box({cx+side*385.5,-1750,1.65},{11,500,1.2},0xe8dfbf);
+            paint.Box({cx+side*385.5,-12250,1.65},{11,500,1.2},0xe8dfbf);
+        }
+        // Wide corner flares matching OnRidgeCutoff(p) at North (Y=0) and South (Y=-14000) junctions.
+        auto cutoffFlare=[&](bool isNorth){
+            const int steps=8;
+            const double yOuter=isNorth?-420.:-13580.;
+            const double yInner=isNorth?-1500.:-12500.;
+            auto hwAt=[&](double y){
+                const double d=isNorth?fabs(y):fabs(y+2.*Radius);
+                return 435.+1150.*FMath::Clamp(1.-d/1500.,0.,1.);
+            };
+            for(int i=0;i<steps;i++){
+                const double t0=double(i)/steps, t1=double(i+1)/steps;
+                const double y0=FMath::Lerp(yInner,yOuter,t0), y1=FMath::Lerp(yInner,yOuter,t1);
+                const double w0=hwAt(y0), w1=hwAt(y1);
+                const double yl=FMath::Min(y0,y1), yh=FMath::Max(y0,y1);
+                const double wl=(y0<y1)?w0:w1, wh=(y0<y1)?w1:w0;
+                // Gravel shoulder flare outside asphalt flare.
+                land.Quad(ground(cx-wl-110,yl,-3),ground(cx+wl+110,yl,-3),ground(cx+wh+110,yh,-3),ground(cx-wh-110,yh,-3),0xa89475,315);
+                // Asphalt corner flare flush with US 2 grade.
+                road.Quad(ground(cx-wl,yl,.06),ground(cx+wl,yl,.06),ground(cx+wh,yh,.06),ground(cx-wh,yh,.06),0x56585a,315);
+                // Curved white edge stripes connecting US 2 edge line smoothly into VT 14.
+                for(int side:{-1,1}){
+                    const double ex0=cx+side*(w0-48.);
+                    const double ex1=(i+1==steps)?(cx+side*1250.):(cx+side*(w1-48.));
+                    const double ey1=(i+1==steps)?(isNorth?-385.5:-13614.5):y1;
+                    paint.Beam(ground(ex0,y0,1.65),ground(ex1,ey1,1.65),11,1.2,0xe8dfbf);
+                }
+            }
+            // Crisp white intersection stop bar at the VT 14 approach lane.
+            const double yStop=isNorth?-540.:-13460.;
+            paint.Box({cx+(isNorth?200.:-200.),yStop,1.65},{340,32,1.2},0xfbf3d4);
+        };
+        cutoffFlare(true);
+        cutoffFlare(false);
+
+        // Brownish-grey gravel central span (Y=-2000..-5600 and Y=-8400..-12000).
+        auto cutoffGravel=[&](double y0,double y1){
+            land.Quad({cx-545,y0,-2.8},{cx+545,y0,-2.8},{cx+545,y1,-2.8},{cx-545,y1,-2.8},0x9c8d74,340);
+            land.Quad({cx-455,y0,-0.2},{cx+455,y0,-0.2},{cx+455,y1,-0.2},{cx-455,y1,-0.2},0x8c7f6a,300);
+            for(double off:{-210.,210.})
+                land.Quad({cx+off-85,y0,.15},{cx+off+85,y0,.15},{cx+off+85,y1,.15},{cx+off-85,y1,.15},0x7a6f5c,260);
+            // Roadside timber reflector posts strictly outside the gravel roadway (visual only).
+            for(double py=y0+350.;py<y1-200.;py+=900.) for(int side:{-1,1}){
+                V p(cx+side*545.,py,-2);
+                props.Box(p+V(0,0,46),{12,12,94},0x6d5c47);
+                props.Box(p+V(0,0,82),{14,14,12},0xf4b731);
+            }
+        };
+        cutoffGravel(-5600.,-2000.);
+        cutoffGravel(-12000.,-8400.);
+        // Asphalt-to-gravel transition thresholds at Y=-2000 and Y=-12000.
+        for(double ty:{-2000.,-12000.})
+            road.Box({cx,ty,0.15},{890,70,1.2},0x6c665d);
+
+        // Regulatory 36-ton bridge limit signs inside both VT 14 approaches (strictly outside X=55200+-435, visual only).
+        auto cutoffSign=[&](double sx,double sy,double yawDeg,FString title,uint32 bg){
+            const double w=FMath::Max(310.,title.Len()*21.+32.);
+            const FRotator rot(0,yawDeg,0);
+            const FQuat q=rot.Quaternion();
+            V p(sx,sy,0);
+            props.Box(p+V(0,0,116),{11,11,238},0x736752);
+            props.Box(p+V(0,0,244),{12,w,100},0xf1e7d5,rot);
+            props.Box(p+q.RotateVector({7.,0,244}),{5,w-9.,92},bg,rot);
+            label(p+q.RotateVector({11.,0,244}),yawDeg,36,title,FColor::White);
+        };
+        cutoffSign(cx-780.,-2050.,90.,TEXT("WEIGHT LIMIT  36T (72K LB)"),0x854724);
+        cutoffSign(cx+780.,-11950.,-90.,TEXT("WEIGHT LIMIT  36T (72K LB)"),0x854724);
+
+        // Timber & steel deck bridge (X=55200, Y=-5600..-8400, 72,000 lb limit).
+        road.Quad({cx-475,-8400,.65},{cx+475,-8400,.65},{cx+475,-5600,.65},{cx-475,-5600,.65},0x73604b,240);
+        // Transverse timber deck planking & steel wheel-runner strips along both travel lanes.
+        for(double py=-8360.;py<-5640.;py+=80.){
+            const uint32 plankCol=(int(fabs(py)/80.)%2==0)?0x78644f:0x6b5845;
+            road.Quad({cx-468,py,.82},{cx+468,py,.82},{cx+468,py+72,.82},{cx-468,py+72,.82},plankCol,180);
+        }
+        for(double rx:{-205.,205.})
+            road.Quad({cx+rx-78,-8390,1.02},{cx+rx+78,-8390,1.02},{cx+rx+78,-5610,1.02},{cx+rx-78,-5610,1.02},0x484d50,240);
+        // Steel expansion seams & concrete abutments at Y=-5600 and Y=-8400.
+        for(double sy:{-5600.,-8400.}){
+            props.Box({cx,sy,1.0},{920,56,1.8},0x32373b);
+            props.Box({cx,sy-14,1.35},{920,10,1.7},0x6c7378);
+            props.Box({cx,sy+14,1.35},{920,10,1.7},0x6c7378);
+            props.Box({cx,sy,1.45},{920,8,1.7},0x191b1c);
+            for(int side:{-1,1}){
+                const double bx=cx+side*495.;
+                props.Box({bx,sy,36},{70,95,96},0x95938a);
+                props.Box({cx+side*462.,sy+(sy>-7000.?30.:-30.),112},{26,8,72},0xf4b731);
+                for(int b=0;b<3;b++)
+                    props.Box({cx+side*462.,sy+(sy>-7000.?34.:-34.),88.+b*24.},{24,3,10},0x1f211f);
+            }
+        }
+        // Concrete piers beneath abutments and mid-span.
+        for(double py:{-5640.,-7000.,-8360.}) for(int side:{-1,1})
+            props.Box({cx+side*458.,py,-14},{86,76,34},0x848279);
+        // Steel pony-truss railings STRICTLY outside X=55200+-485 (block ONLY outside railings at +-520).
+        for(int side:{-1,1}){
+            const double xCurb=cx+side*472., xTruss=cx+side*495.;
+            props.Box({xCurb,-7000,10},{34,2800,24},0x63523f);
+            props.Box({xTruss,-7000,10},{26,2800,26},0x4b5659);
+            props.Box({xTruss-side*12.,-7000,78},{12,2920,24},0xa2a8a1);
+            props.Beam({xTruss,-5600,26},{xTruss,-6000,245},20,20,0x445256);
+            props.Beam({xTruss,-6000,245},{xTruss,-8000,245},20,20,0x445256);
+            props.Beam({xTruss,-8000,245},{xTruss,-8400,26},20,20,0x445256);
+            for(int p=0;p<5;p++){
+                const double y0=-6000.-p*400., y1=y0-400.;
+                props.Box({xTruss,y0,136},{16,16,220},0x445256);
+                if(p%2==0) props.Beam({xTruss,y0,26},{xTruss,y1,245},14,14,0x526165);
+                else props.Beam({xTruss,y0,245},{xTruss,y1,26},14,14,0x526165);
+            }
+            props.Box({xTruss,-8000,136},{16,16,220},0x445256);
+            // Warm amber dusk/night lanterns atop the cutoff bridge truss posts.
+            for(double ly:{-6000.,-7000.,-8000.}){
+                props.Round({xTruss,ly,245},{xTruss,ly,326},7,0x333a3c,8);
+                props.Beam({xTruss,ly,322},{xTruss-side*44.,ly,330},8,8,0x333a3c);
+                props.Box({xTruss-side*46.,ly,330},{34,28,12},0x2c3234);
+                lamps.Round({xTruss-side*46.,ly,306},{xTruss-side*46.,ly,324},11,0xffd782,10);
+            }
+            block(cx+side*520.,-7000.,30,2800);
+        }
+    }
+
+    // Hank's US 2 Roadside Pull-Off (X=10200..14800, Y=-15600..-14250, flat Elevation==0).
+    // Clean gravel pull-off strictly clear of obstacles so Hank's stranded rig and player assist have ample room.
+    {
+        for(int i=0;i<3;i++) paint.Box({10900.+i*1600.,-14390,2},{560,12,2},0xe8dfbf);
+        land.Box({12500,-15025,-2.4},{4800,1250,4},0x8e806b);
+        land.Box({12500,-14950,-2.0},{4300,640,3.8},0x7c705d);
+        // Tapered gravel entrance (east) and exit (west) aprons.
+        land.Quad({14850,-15650,-0.4},{14920,-15650,-0.4},{15550,-14435,-0.4},{14850,-14435,-0.4},0x8e806b,300);
+        land.Quad({10080,-15650,-0.4},{10150,-15650,-0.4},{10150,-14435,-0.4},{9450,-14435,-0.4},0x8e806b,300);
+        // Rustic weathered timber wheel-stops strictly outside InRoadsideEventZone (Y=-15760, visual only).
+        for(double wx:{10800.,11900.,13100.,14200.})
+            props.Box({wx,-15760,11},{620,24,22},0x6b5842);
+        props.Box({10020,-15760,65},{18,18,136},0x66543f);
+        props.Box({10020,-15760,112},{20,20,14},0xf4b731);
+    }
+
+    // Pine Creek Sawmill (X=-5200..6200, Y=-14000..-19400, flat Elevation==0):
+    // Third regional destination — distinct North Woods timber-framed sawmill, log decks, sawdust silo & lumber bay.
+    {
+        for(int i=0;i<6;i++) paint.Box({-4550.+i*1920.,-14390,2},{560,12,2},0xe8dfbf);
+        // Gravel logging apron (Y=-14435..-15700) + compacted timber yard (Y=-15700..-19400).
+        land.Box({500,-15067.5,-2.5},{11400,1265,4},0x8b7b63);
+        for(double tx:{-3400.,-1100.,1400.,4100.})
+            land.Box({tx,-15067.5,-2.1},{960,1180,3.8},0x786954);
+        road.Box({500,-17550,-2.5},{11400,3700,4},0x5d5e5b);
+        road.Box({500,-15700,-1.8},{11400,36,4},0x968975);
+        // Subtle sawdust-dusted timber yard fringes along far perimeter edges.
+        land.Box({500,-19360,-2.0},{11400,140,3.8},0xa48c64);
+
+        // Forgiving Pine Creek Pull-Through Bay (X=-3400..1200, Y=-19050..-17850).
+        road.Box({-1100,-18450,-1.6},{4640,1240,2.6},0x525554);
+        for(double by:{-17850.,-19050.}){
+            paint.Box({-1100,by,1.2},{4620,22,1.2},0xf4b731);
+            paint.Box({-1100,by+(by>-18450?-34:34),1.2},{4540,9,1.2},0xf2ead6);
+        }
+        for(double ex:{-3400.,1200.}){
+            for(int s=-1;s<=1;s+=2) paint.Box({ex,-18450.+s*450.,1.2},{18,240,1.2},0xf4b731);
+            paint.Box({ex,-18450,1.2},{14,320,1.2},0xf2ead6);
+        }
+        for(int i=0;i<5;i++) paint.Box({-2700.+i*820.,-18450,1.2},{340,12,1.2},0xe8dfbf);
+        paint.Box({-3020,-18450,1.2},{38,1040,1.2},0xfbf3d4);
+        for(double ax:{-2250.,450.}){
+            paint.Box({ax,-18450,1.2},{260,26,1.2},0xfbf3d4);
+            paint.Beam({ax-140,-18450,1.2},{ax-40,-18365,1.2},24,2,0xfbf3d4);
+            paint.Beam({ax-140,-18450,1.2},{ax-40,-18535,1.2},24,2,0xfbf3d4);
+        }
+        paintWord(TEXT("LOAD BAY"),{-950,-18450,1.3},V(1,0,0),V(0,-1,0),112,180,148,0xf2ead6);
+        // Four glowing amber corner guide beacons outside bay perimeter (visual only, zero block).
+        for(double bx:{-3520.,1320.}) for(double by:{-17740.,-19160.}){
+            props.Round({bx,by,0},{bx,by,94},10,0x3c4142,10);
+            props.Round({bx,by,64},{bx,by,82},10.5,0xf4b731,10);
+            lamps.Round({bx,by,94},{bx,by,110},10,0xffaa28,10);
+        }
+        // Prominent bay sign strictly south of driving yard (Y=-19580 < -19400).
+        {
+            V p(-1100,-19580,0);
+            const FString title=TEXT("PINE CREEK SAWMILL   /   LUMBER BAY (E)");
+            const double w=title.Len()*21.+44.;
+            props.Box(p+V(-w*.32,0,118),{12,12,240},0x5e4934);
+            props.Box(p+V(w*.32,0,118),{12,12,240},0x5e4934);
+            props.Box(p+V(0,0,248),{w,14,100},0xf1e7d5);
+            props.Box(p+V(0,8,248),{w-10.,5,90},0x154f39);
+            label(p+V(0,13,248),90,38,title,FColor::White);
+            block(p.X,p.Y,w*.68,24);
+        }
+
+        // Timber-framed open sawmill shed with sawtooth roof (south of yard at Y=-20750, block south of -19825).
+        {
+            V p(-1100,-20750,0);
+            const double w=5600, d=1850, h=720;
+            block(p.X,p.Y,w,d);
+            // Concrete mill slab + heavy cedar perimeter timber posts + upper plank siding.
+            props.Box(p+V(0,0,18),{w+40,d+40,42},0x7a7770);
+            props.Box(p+V(0,-d*.5+14,h*.5),{w,28,h},0x6f5136);
+            for(int s:{-1,1}) props.Box(p+V(s*(w*.5-14),0,h*.5),{28,d,h},0x6f5136);
+            // Upper front apron wall above open saw-floor bays (Z=420..720).
+            props.Box(p+V(0,d*.5-18,570),{w,36,300},0x7c5b3e);
+            for(double px=-w*.5+40;px<=w*.5-40;px+=790.){
+                props.Box(p+V(px,d*.5-22,h*.5),{36,36,h},0x523924);
+                props.Beam(p+V(px,d*.5-22,340),p+V(px+(px<0?140.:-140.),d*.5-22,430),18,18,0x523924);
+            }
+            // Open saw-floor interior: timber headrig carriage, stacked rough-cut boards & warm overhead worklamps.
+            for(double bx:{-2100.,-850.,400.,1650.}){
+                for(int k=0;k<6;k++)
+                    props.Box(p+V(bx,120,44.+k*30.),{760,360,26},k%2?0xd2a467:0xbe8e52);
+                props.Box(p+V(bx,460,412),{110,36,16},0x333839);
+                lamps.Box(p+V(bx,460,402),{96,26,7},0xffe29c);
+            }
+            // Sawtooth north-light corrugated tin roof (4 distinct stepped bays!).
+            for(int bay=0;bay<4;bay++){
+                const double bx=-w*.5+700.+bay*1400.;
+                props.Box(p+V(bx,0,h+95),{1420,d+120,24},0x3c4d45,FRotator(16,0,0));
+                props.Box(p+V(bx-685,0,h+145),{22,d+40,185},0x2e4249);
+            }
+            props.Box(p+V(0,d*.5+24,h-20),{w+24,52,24},0xe5dbc5);
+            label({p.X,p.Y+d*.5+34,605},90,114,TEXT("PINE   CREEK   SAWMILL"),FColor(246,232,194));
+        }
+
+        // Tall galvanized sawdust silo + overhead cyclone blower pipe + sawdust pile (east of sawmill, Y=-20850).
+        {
+            V sl(2550,-20850,0);
+            block(sl.X,sl.Y,1000,1000);
+            for(int j=0;j<4;j++){
+                V off(j&1?250:-250,j&2?250:-250,0);
+                props.Round(sl+off,sl+off+V(0,0,720),22,0x4d5354,10);
+                props.Beam(sl+off,sl+V(off.X,-off.Y,680),14,14,0x3c4243);
+            }
+            props.Tube(sl+V(0,0,500),sl+V(0,0,780),75,380,0x8d9491,20);
+            props.Round(sl+V(0,0,780),sl+V(0,0,1860),380,0xa4aba8,22);
+            props.Round(sl+V(0,0,1320),sl+V(0,0,1460),384,0x1b5239,22);
+            props.Tube(sl+V(0,0,1860),sl+V(0,0,2100),398,28,0x49514e,22);
+            // Overhead steel sawdust blower duct from sawmill roof to silo top.
+            props.Round({1650,-20750,840},{2550,-20850,1920},38,0x7f8786,12);
+            // Golden conical sawdust pile beside the silo.
+            V sp(3580,-20680,0);
+            block(sp.X,sp.Y,960,960);
+            props.Tube(sp,sp+V(0,0,460),510,48,0xd1b174,18);
+        }
+
+        // Cedar Scale & Dispatch Office outside east yard edge (X=6680, Y=-16800, block X=6360..7000 > 6200).
+        {
+            V sc(6680,-16800,0);
+            block(sc.X,sc.Y,640,920);
+            props.Box(sc+V(0,0,165),{620,900,330},0x78593d);
+            for(int s:{-1,1})
+                props.Box(sc+V(s*165.,0,368),{380,980,20},0x384941,FRotator(s*15,0,0));
+            props.Box(sc+V(-314,0,175),{14,340,126},0x3a3228);
+            lamps.Box(sc+V(-322,0,175),{6,314,104},0xffe5ad);
+            props.Box(sc+V(-318,0,292),{12,560,64},0x164a35);
+            label(sc+V(-326,0,292),180,32,TEXT("SCALE & DISPATCH"),FColor(248,240,218));
+        }
+
+        // Huge stacked pine log decks strictly outside west yard edge (X=-5900, max X=-5540 < -5200).
+        for(double py:{-16100.,-17400.,-18700.}){
+            V p(-5900,py,0);
+            block(p.X,p.Y,720,980);
+            for(double sx:{-260.,260.}) props.Box(p+V(sx,0,16),{28,960,32},0x463424);
+            // 3-tier pyramid of spruce/pine sawlogs with bark + pale cut-wood ends.
+            for(int tier=0;tier<3;tier++){
+                const int count=5-tier;
+                const double z=78.+tier*78.;
+                for(int k=0;k<count;k++){
+                    const double ly=py+(k-(count-1)*.5)*96.;
+                    props.Round({p.X-340,ly,z},{p.X+340,ly,z},46,(k+tier)%2?0x59422e:0x4c3725,12);
+                    props.Round({p.X+338,ly,z},{p.X+344,ly,z},41,0xdcb880,12);
+                    props.Round({p.X-344,ly,z},{p.X-338,ly,z},41,0xdcb880,12);
+                }
+            }
+        }
+
+        // Bundled cedar lumber stacks outside east & southeast yard edges.
+        auto lumberStack=[&](double lx,double ly){
+            V p(lx,ly,0);
+            block(lx,ly,760,440);
+            for(int k=0;k<9;k++) props.Box(p+V(0,0,18.+k*32.),{756,436,28},k%2?0xd2a467:0xbe8e52);
+            for(double dx:{-235.,235.}) props.Box(p+V(dx,0,152),{14,442,306},0x2d2b28);
+        };
+        lumberStack(6850,-18200);
+        lumberStack(6850,-19300);
+        lumberStack(4850,-20450);
+
+        // Warm dusk/night yard floodlights along Pine Creek Sawmill perimeter.
+        yardLamp(-5350,-15900,0);
+        yardLamp(-3200,-19620,90);
+        yardLamp(1200,-19620,90);
+        yardLamp(6350,-15900,180);
     }
 
     // Riverton Paper Mill yard: gravel apron (Y=-14435..-15550) and paved yard (Y=-15550..-19400).
@@ -504,6 +885,11 @@ void AHaulDriver::MakeRange()
             props.Round({p.X,py-230,262},{p.X,py+230,262},96,0xe2d4b7,18);
             props.Round({p.X,py-232,262},{p.X,py+232,262},28,0x524234,12);
         }
+        // Warm dusk/night yard perimeter lamps around Riverton Paper Mill (outside yard edges).
+        yardLamp(55850,-15900,0);
+        yardLamp(56180,-19620,60);
+        yardLamp(67150,-15900,180);
+        yardLamp(66780,-19620,120);
     }
 
     // Mill, siding, roller doors, timber stacks and the town water tower.
@@ -737,6 +1123,12 @@ void AHaulDriver::MakeRange()
         for(int k=0;k<10;k++)props.Box(p+V(0,0,17.+k*31),{876,417,28},k%2?0xc79255:0xa16637);
         for(double dx:{-300.,245.})props.Box(p+V(dx,0,155),{13,420,314},0x342f27);
     }
+    // Warm dusk/night yard lamps along Millhaven Yard perimeter & highway exit apron.
+    yardLamp(-7800,5280,-90);
+    yardLamp(-4200,5280,-90);
+    yardLamp(1100,5280,-90);
+    yardLamp(6900,5280,-90);
+    yardLamp(8760,1260,-135);
     V tower(17040,3170,Elevation(17040));
     for(int j=0;j<4;j++){
         V offset(j&1?280:-280,j&2?280:-280,0);
@@ -746,16 +1138,31 @@ void AHaulDriver::MakeRange()
     props.Round(tower+V(0,0,1480),tower+V(0,0,2230),472,0xc5baa3,24);
     props.Round(tower+V(0,0,1970),tower+V(0,0,2060),475,0x943727,24);
     props.Tube(tower+V(0,0,2220),tower+V(0,0,2420),495,20,0x575148,24);
-    for(double x=-9800;x<78500;x+=4100){
-        V p=ground(x,-915);
-        props.Round(p,p+V(0,0,1130),17,0x573f2a,8);
-        props.Box(p+V(0,0,1030),{17,270,17},0x57442c);
-        block(x,-915,30,30);
-        for(double y:{-112.,112.}){
-            V q=ground(x+4100,-915);
-            V top(0,y,1055);
-            V mid=(p+q)*.5+top-V(0,0,124);
-            props.Beam(p+top,mid,3.8,3.8,0x292c27);props.Beam(mid,q+top,3.8,3.8,0x292c27);
+    {
+        // Roadside utility poles along Y=-915, excluding VT 14 Cutoff (fabs(x-55200)<1200) while spanning lines cleanly overhead.
+        TArray<double> poleX;
+        for(double x=-9800;x<78500;x+=4100){
+            if(fabs(x-55200)<1200){
+                poleX.Add(53600);
+                poleX.Add(56800);
+            }else{
+                poleX.Add(x);
+            }
+        }
+        for(int i=0;i<poleX.Num();i++){
+            const double x=poleX[i];
+            V p=ground(x,-915);
+            props.Round(p,p+V(0,0,1130),17,0x573f2a,8);
+            props.Box(p+V(0,0,1030),{17,270,17},0x57442c);
+            block(x,-915,30,30);
+            if(i+1<poleX.Num()){
+                V q=ground(poleX[i+1],-915);
+                for(double y:{-112.,112.}){
+                    V top(0,y,1055);
+                    V mid=(p+q)*.5+top-V(0,0,124);
+                    props.Beam(p+top,mid,3.8,3.8,0x292c27);props.Beam(mid,q+top,3.8,3.8,0x292c27);
+                }
+            }
         }
     }
 
@@ -828,8 +1235,12 @@ void AHaulDriver::MakeRange()
             double dist=RoadDistance(x,y);
             if(dist<810 || (x>-10800 && x<14100 && y>-1210 && y<8270) ||
                 (x>54300 && x<68300 && y<-13400 && y>-22600) ||
+                (fabs(x-55200)<1200 && y<=800 && y>=-14800) ||
+                (fabs(x-55200)<1850 && (fabs(y)<1800 || fabs(y+14000)<1800)) ||
+                (x>-6400 && x<7400 && y<-13500 && y>-22500) ||
+                (x>9600 && x<15400 && y<-13800 && y>-16400) ||
                 hypot(x-31500,y-3200)<1550 || hypot(x-44500,y+17200)<1450 || hypot(x-23500,y+16200)<1250 ||
-                inRiver(x,y,750) || fabs(y+915)<210)continue;
+                inRiver(x,y,750) || inCutoffStream(x,y,500) || fabs(y+915)<210)continue;
             if(dist<2020)block(x,y,47,47);
             V p=ground(x,y,-35);
             double h=random(820,2210);
@@ -864,7 +1275,10 @@ void AHaulDriver::MakeRange()
         double y=random(608,2100)*(i%2?1:-1)+(i%4<2?0:-14000);
         if(y>0 && x<13500)continue;
         if(x>54400 && x<68200 && y<-14000)continue;
-        if(inRiver(x,y,450) || (x>67800 && x<73600 && y<-13000))continue;
+        if(fabs(x-55200)<1700 && y<=800 && y>=-14800)continue;
+        if(x>-6400 && x<7400 && y<-13500 && y>-22500)continue;
+        if(x>9600 && x<15400 && y<-13800 && y>-16400)continue;
+        if(inRiver(x,y,450) || inCutoffStream(x,y,400) || (x>67800 && x<73600 && y<-13000))continue;
         V p=ground(x,y,-9);
         double size=random(18,68);
         auto color=i%5==0?0x937031:i%3?0x646330:0x6d7738;
@@ -876,6 +1290,9 @@ void AHaulDriver::MakeRange()
         double y=random(467,585)*(i%2?1:-1)+(i%4<2?0:-14000);
         if(y>0 && x<10600)continue;
         if(x>55500 && x<67500 && y<-14000)continue;
+        if(fabs(x-55200)<1700 && y<=800 && y>=-14800)continue;
+        if(x>-6400 && x<7400 && y<-13500 && y>-22500)continue;
+        if(x>9600 && x<15400 && y<-13800 && y>-16400)continue;
         if(x>67900 && x<73500 && y<-13000)continue;
         double size=random(4,18);
         land.Box(ground(x,y,-4),{size*1.5,size,size*.82},i%2?0x81715a:0xb5a479,FRotator(5,x,9));
@@ -886,6 +1303,7 @@ void AHaulDriver::MakeRange()
         double y=(i%2?0:-14000)+random(95,295);
         double r=random(44,79);
         if(i%2==0 && x>=68000 && x<73250)continue;
+        if(fabs(x-55200)<600)continue;
         road.Quad(ground(x,y-r,.68),ground(x+250,y-r,.68),ground(x+250,y+r,.68),ground(x,y+r,.68),0x424647);
     }
     land.Finish(Range,root,TEXT("/Game/Haul/M_Aggregate.M_Aggregate"),false);

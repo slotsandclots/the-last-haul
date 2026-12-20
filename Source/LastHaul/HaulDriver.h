@@ -12,6 +12,11 @@ class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
 class USoundWaveProcedural;
 class UAudioComponent;
+class UDirectionalLightComponent;
+class USkyLightComponent;
+class UExponentialHeightFogComponent;
+class USpotLightComponent;
+class UProceduralMeshComponent;
 
 UCLASS()
 class AHaulMode : public AGameModeBase
@@ -49,6 +54,8 @@ private:
     void ResetRig();
     void Advance(double dt,double gas,double brake,double turn);
     void UpdateView(double dt);
+    void UpdateAtmosphere(double dt);
+    void MakeRainVeil();
     void UpdateTrailerVisuals(double dt);
     void UpdateSound(double gas,double brake);
     void ToggleLoad();
@@ -65,6 +72,7 @@ private:
     bool TestLoadComparison();
     bool TestCircuit(bool loaded=false);
     bool TestCareerAndUpkeep();
+    bool TestRegionalAndWorldSystems();
     void Message(FString text);
     UPROPERTY() TObjectPtr<UCameraComponent> Camera;
     UPROPERTY() TObjectPtr<USceneCaptureComponent2D> SideView;
@@ -123,5 +131,23 @@ private:
     bool CheckKeys=false,KeysOK=true;
     UPROPERTY() TObjectPtr<USceneCaptureComponent2D> PassengerView;
     UPROPERTY() TObjectPtr<UTextureRenderTarget2D> PassengerMirror;
+    UPROPERTY() TObjectPtr<UDirectionalLightComponent> SunLight;
+    UPROPERTY() TObjectPtr<USkyLightComponent> SkyLightComp;
+    UPROPERTY() TObjectPtr<UExponentialHeightFogComponent> HeightFogComp;
+    UPROPERTY() TObjectPtr<USceneComponent> WiperL;
+    UPROPERTY() TObjectPtr<USceneComponent> WiperR;
+    UPROPERTY() TObjectPtr<USpotLightComponent> HeadlightL;
+    UPROPERTY() TObjectPtr<USpotLightComponent> HeadlightR;
+    UPROPERTY() TObjectPtr<AActor> RoadsideEventActor;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> HazardLamps;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RainVeil;
+    bool HeadlightsOn = false;
+    bool HeadlightsManualOverride = false;
+    double WiperPhase = 0;
+    double HazardBlink = 0;
+    double RainScroll = 0;
+    double RainNoise = 0;
+    bool OverweightBridgeWarning = false;
+    double OverweightWearCooldown = 0;
 };
 

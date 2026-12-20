@@ -1,5 +1,6 @@
 #include "HaulDriver.h"
 #include "HaulMesh.h"
+#include "Components/SpotLightComponent.h"
 #include "Components/TextRenderComponent.h"
 
 using namespace Haul;
@@ -98,8 +99,49 @@ void AHaulDriver::MakeRig()
         for(double z:{212.,274.})b.Round({69.,side*108.,z},{67.,side*142.,z},2.3,steel);
         b.Box({69.,side*142.,245},{7,30,66},black);
         b.Box({65.,side*142.,245},{2,27,62},0x29312e);
-        b.Beam({91.,side*68.,214},{92.,side*29.,221},2,2,black);
-        b.Box({91.,side*50.,220},{3,76,2},rubber,FRotator(0,0,side*4.));
+    }
+    // Articulated split-windshield wipers pivoted at {91, +/-50, 214}; rotate around local X.
+    for(int side:{-1,1}){
+        FBatch w;
+        // Pivot spindle cap & spring base resting at the lower cowl edge.
+        w.Round({5.2,0.,0.},{8.8,0.,0.},2.2,black,10);
+        w.Round({8.6,0.,0.},{9.4,0.,0.},1.1,steel,8);
+        w.Box({7.6,0.,5.5},{2.4,2.8,10.0},black);
+        // Sweeping wiper arm aligned to the windshield rake (-11.5 deg).
+        w.Beam({8.2,0.,1.5},{4.2,0.,26.5},1.8,1.9,black);
+        w.Beam({4.2,0.,26.5},{0.8,0.,45.0},1.4,1.6,black);
+        w.Round({4.2,-1.1,26.5},{4.2,1.1,26.5},0.9,steel,8);
+        // Twin-yoke blade frame & rubber squeegee (z = 22..66; clears pillars at +/-34 deg).
+        w.Beam({4.8,0.,23.0},{-3.8,0.,65.0},1.5,1.8,black);
+        w.Beam({3.8,0.,22.0},{-4.8,0.,66.0},1.2,2.2,rubber);
+        for(double bz:{32.,44.,56.}){
+            const double bx=FMath::Lerp(4.6,-3.6,(bz-23.)/42.);
+            w.Box({bx,0.,bz},{2.0,2.2,1.6},black);
+        }
+        auto* wiper=w.Finish(this,RootComponent,TEXT("/Game/Haul/M_Finish.M_Finish"),false);
+        wiper->SetRelativeLocation({91.,side*50.,214.});
+        wiper->SetRelativeRotation(FRotator(0.,0.,side*32.));
+        if(side<0) WiperL=wiper;
+        else WiperR=wiper;
+    }
+    // Working halogen tractor headlights (toggled via HeadlightsOn in UpdateAtmosphere).
+    for(int side:{-1,1}){
+        auto* spot=NewObject<USpotLightComponent>(this);
+        spot->SetupAttachment(RootComponent);
+        spot->SetRelativeLocationAndRotation(V(334.,side*99.,103.),FRotator(-6.f,0.f,0.f));
+        spot->SetMobility(EComponentMobility::Movable);
+        spot->SetIntensityUnits(ELightUnits::Candelas);
+        spot->SetLightColor(FLinearColor(1.0f,0.94f,0.80f));
+        spot->SetAttenuationRadius(11000.f);
+        spot->SetInnerConeAngle(18.f);
+        spot->SetOuterConeAngle(42.f);
+        spot->SetSourceRadius(12.f);
+        spot->SetIntensity(42000.f);
+        spot->SetCastShadows(false);
+        spot->SetVisibility(HeadlightsOn);
+        spot->RegisterComponent();
+        if(side<0) HeadlightL=spot;
+        else HeadlightR=spot;
     }
     b.Beam({101,0,209},{82,0,294},4,7,black);
     b.Box({73,0,204},{48,212,24},black);
