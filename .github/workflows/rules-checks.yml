@@ -1,0 +1,30 @@
+name: Rules checks
+
+# Runs the game's rules checks (freight economy, truck upkeep, saves) on every push,
+# on any branch. Unreal is not needed: the checks compile the real
+# Source/LastHaul/HaulCareer.cpp against a small stand-in. See Tests/README.md.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces an older run that is still going, except on
+# master, where every commit gets its own result.
+concurrency:
+  group: rules-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  rules:
+    name: Freight, upkeep and save rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build and run the checks
+        run: bash Tests/run.sh

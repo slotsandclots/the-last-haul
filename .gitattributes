@@ -1,0 +1,2 @@
+# Keep the checks script runnable on Linux even when edited on Windows.
+Tests/*.sh text eol=lf
