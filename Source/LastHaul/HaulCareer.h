@@ -4,7 +4,14 @@
 
 namespace Haul
 {
-inline constexpr int32 CareerSaveVersion = 2;
+inline constexpr int32 CareerSaveVersion = 3;
+inline constexpr double TractorMassKg = 8620.;
+inline constexpr double DryVanTareKg = 6350.;
+inline constexpr double FlatbedTareKg = 4760.;
+inline constexpr int32 CabPaintCount = 5;
+inline constexpr int32 RepaintCost = 75;
+inline constexpr int32 RadioStationCount = 4;
+inline constexpr int32 MaxRadioVolume = 4;
 inline constexpr int32 StartingCash = 850;
 inline constexpr double BaseFuelCapacityLiters = 450.;
 inline constexpr double AuxFuelCapacityLiters = 675.;
@@ -60,6 +67,39 @@ enum class EWeatherType : uint8
     Rain = 2
 };
 
+enum class ETrailerType : uint8
+{
+    DryVan = 0,
+    Flatbed = 1
+};
+
+enum class ERadioStation : uint8
+{
+    Off = 0,
+    NorthCountryAM = 1,
+    ValleyClassics = 2,
+    WeatherBand = 3
+};
+
+enum class ESteeringFeel : uint8
+{
+    Gentle = 0,
+    Standard = 1,
+    Quick = 2
+};
+
+inline double TrailerTareKg(ETrailerType Type)
+{
+    return Type == ETrailerType::Flatbed ? FlatbedTareKg : DryVanTareKg;
+}
+
+struct FCabPaintDef
+{
+    FString Name;
+    uint32 BodyRgb = 0;
+    uint32 TrimRgb = 0;
+};
+
 struct FContract
 {
     int32 Id = 0;
@@ -78,6 +118,7 @@ struct FContract
     FString Dispatcher = TEXT("Marge Callahan");
     bool HeavyRouteOnly = false;
     bool IsReturnHaul = false;
+    ETrailerType TrailerType = ETrailerType::DryVan;
 };
 
 struct FDeliveryReceipt
@@ -140,6 +181,26 @@ struct FCareerState
     double TimeOfDayHours = 10.5;
     int32 JobsSinceLastEvent = 0;
     double EconomyRecoveryHours = 0.;
+
+    // Milestone 6
+    ETrailerType CurrentTrailer = ETrailerType::DryVan;
+    ERadioStation Radio = ERadioStation::Off;
+    int32 RadioVolume = 3;
+    int32 CabPaint = 0;
+    ESteeringFeel SteeringFeel = ESteeringFeel::Standard;
+    bool UseKmh = false;
+    bool OverlookDiscovered = false;
+
+    static FString TrailerName(ETrailerType Type);
+    static FString RadioName(ERadioStation Station);
+    static FString SteeringFeelName(ESteeringFeel Feel);
+    static const FCabPaintDef& CabPaintDef(int32 Index);
+    double SteeringFactor() const;
+    ERadioStation CycleRadio();
+    int32 CycleRadioVolume();
+    ESteeringFeel CycleSteeringFeel();
+    bool Repaint(FString& OutMessage);
+    bool DiscoverOverlook(FString& OutMessage);
 
     static FString StockBandName(EStockBand Band);
     static FString FacilityName(EFacilityId Id);

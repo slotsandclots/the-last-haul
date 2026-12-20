@@ -149,5 +149,34 @@ private:
     double RainNoise = 0;
     bool OverweightBridgeWarning = false;
     double OverweightWearCooldown = 0;
+
+    // ---- Milestone 6: cross-file interface (see Documentation/M6_Spec.md) ----
+    void MakeRadio();                 // Radio.cpp
+    void UpdateRadio(double dt);      // Radio.cpp
+    FString RadioNowPlaying() const;  // Radio.cpp
+    void ApplyCabPaint();             // Rig.cpp
+    bool TestMilestone6();            // HaulDriver.cpp
+    bool OverlookPromptShown = false; // HaulDriver.cpp
+
+    // ---- M6 Radio members (Radio.cpp owner only) ----
+    UPROPERTY() TObjectPtr<USoundWaveProcedural> RadioWave;
+    UPROPERTY() TObjectPtr<UAudioComponent> RadioAudio;
+    TSharedPtr<struct FHaulRadioState> RadioState; // synth state, defined in Radio.cpp
+    // ---- end M6 Radio members ----
+
+    // ---- M6 Rig and trailer members (Rig.cpp / Trailer.cpp owner only) ----
+    void MakeFlatbed();               // Trailer.cpp, called from MakeTrailer
+    UPROPERTY() TObjectPtr<USceneComponent> TrailerVanGroup;
+    UPROPERTY() TObjectPtr<USceneComponent> TrailerFlatGroup;
+    UPROPERTY() TObjectPtr<USceneComponent> TrailerLumber;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> CabPaintMesh;
+    Haul::FBatch CabPaintSource;
+    int32 TrailerVisualState = -1;
+    // ---- end M6 Rig and trailer members ----
+
+    // ---- M6 Driver members (HaulDriver.cpp owner only) ----
+    bool KeysM6Radio=true,KeysM6Tabs=true,KeysM6Options=true;
+    int32 KeysM6Cash=0;
+    // ---- end M6 Driver members ----
 };
 

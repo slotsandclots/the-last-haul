@@ -4,16 +4,19 @@
 #include "Components/TextRenderComponent.h"
 
 using namespace Haul;
+// The original Milestone 5 cab paint. Paint scheme 0 always uses these.
+static constexpr uint32 CabBodyRgb=0x943727, CabTrimRgb=0xe7c694;
 void AHaulDriver::MakeRig()
 {
-    FBatch b,l;
-    constexpr uint32 red=0x943727, trim=0xe7c694,steel=0x97a6a7, black=0x191f22, rubber=0x141719,wood=0x75412b;
+    // Batch p holds only the exterior painted panels and paint stripes, so ApplyCabPaint can recolour them.
+    FBatch b,l,p;
+    constexpr uint32 red=CabBodyRgb, trim=CabTrimRgb,steel=0x97a6a7, black=0x191f22, rubber=0x141719,wood=0x75412b;
     // Riveted long hood, twin rails, steps, air cleaners and saddle tanks.
     for(int side:{-1,1}){
         b.Box({-60.,side*40.,80},{815,12,30},black);
-        b.Box({228.,side*99.,123},{214,52,23},red);
-        b.Box({225.,side*122.,127},{212,4,6},trim);
-        b.Box({300.,side*99.,94},{46,52,48},red);
+        p.Box({228.,side*99.,123},{214,52,23},red);
+        p.Box({225.,side*122.,127},{212,4,6},trim);
+        p.Box({300.,side*99.,94},{46,52,48},red);
         b.Box({324.,side*99.,102},{5,49,29},steel);
         for(int off:{-11,11})l.Box({327.,side*99.+off,103},{3,18,17},0xffecba);
         b.Round({-238.,side*83.,72},{-94.,side*83.,72},36,steel,24);
@@ -29,17 +32,17 @@ void AHaulDriver::MakeRig()
         for(int j=0;j<11;j++) b.Round({-117.,side*103.,129.+j*14},{-117.,side*103.,132.+j*14},14.5,steel);
         b.Box({-454.,side*94.,48},{6,59,82},rubber);
         b.Box({-458.,side*94.,16},{2,56,6},trim);
-        for(double z:{97.,195.})b.Box({6.,side*113.,z},{173,5,5},trim);
+        for(double z:{97.,195.})p.Box({6.,side*113.,z},{173,5,5},trim);
     }
-    b.Box({224,0,152},{222,148,66},red);
+    p.Box({224,0,152},{222,148,66},red);
     b.Box({225,0,186},{220,5,2},steel);
     b.Box({335,0,127},{14,151,134},steel);
     b.Box({343,0,127},{4,136,119},black);
     for(int j=-10;j<=10;j++)b.Box({346.,j*6.2,127},{4,2.6,116},steel);
     b.Box({349,0,49},{17,252,38},steel);
     b.Box({359,0,47},{3,49,22},0x283636);
-    b.Box({349,0,175},{5,33,12},red);
-    b.Box({352,0,175},{1,20,3},trim);
+    p.Box({349,0,175},{5,33,12},red);
+    p.Box({352,0,175},{1,20,3},trim);
     b.Round({326,0,186},{326,0,197},3,steel);
     b.Box({326,0,197},{5,23,2},steel);
     b.Box({-445,0,80},{39,150,27},black);
@@ -73,7 +76,7 @@ void AHaulDriver::MakeRig()
     for(int side:{-1,1})l.Box({-107.,side*72.,286},{3,12,7},0xffe9bd);
 
     // Cab shell with open glazing and a split windshield.
-    b.Box({0,0,143},{208,226,75},red);
+    p.Box({0,0,143},{208,226,75},red);
     b.Box({0,0,181},{196,210,5},black);
     b.Box({66,0,187},{63,214,31},black);
     for(int side:{-1,1})b.Box({3.,side*108.,190},{196,11,32},0x49392e);
@@ -83,18 +86,18 @@ void AHaulDriver::MakeRig()
         b.Box({-90.,side*54.,235},{12,43,46},0x604638);
         for(int j=-2;j<=2;j++)b.Box({-73.,side*54.+j*9.,225},{4,7,52},0x604638);
     }
-    b.Box({-101,0,248},{10,225,89},red);
+    p.Box({-101,0,248},{10,225,89},red);
     b.Box({-95,0,249},{4,211,80},0x433930);
-    b.Box({-6,0,302},{211,233,20},red);
+    p.Box({-6,0,302},{211,233,20},red);
     b.Box({-6,0,292},{206,222,5},0x423a31);
     b.Box({106,0,296},{52,230,5},0x3c3a35,FRotator(-9,0,0));
     for(int j=-2;j<=2;j++)l.Box({96.,j*47.,315},{14,13,8},0xff962d);
     for(int side:{-1,1}){
-        b.Box({-77.,side*108.,247},{42,9,90},red);
+        p.Box({-77.,side*108.,247},{42,9,90},red);
         b.Box({4.,side*108.,205},{174,10,20},black);
         b.Box({-49.,side*111.,191},{24,10,5},steel);
         b.Box({-82.,side*51.,220},{12,52,77},0x3d3029);
-        b.Beam({101.,side*105.,206},{83.,side*105.,294},13,12,red);
+        p.Beam({101.,side*105.,206},{83.,side*105.,294},13,12,red);
         b.Beam({94.,side*100.,206},{76.,side*100.,294},8,8,black);
         for(double z:{212.,274.})b.Round({69.,side*108.,z},{67.,side*142.,z},2.3,steel);
         b.Box({69.,side*142.,245},{7,30,66},black);
@@ -136,7 +139,7 @@ void AHaulDriver::MakeRig()
         spot->SetInnerConeAngle(18.f);
         spot->SetOuterConeAngle(42.f);
         spot->SetSourceRadius(12.f);
-        spot->SetIntensity(42000.f);
+        spot->SetIntensity(28000.f);
         spot->SetCastShadows(false);
         spot->SetVisibility(HeadlightsOn);
         spot->RegisterComponent();
@@ -282,5 +285,27 @@ void AHaulDriver::MakeRig()
     }
     b.Finish(this,RootComponent);
     l.Finish(this,RootComponent,TEXT("/Game/Haul/M_Lamp.M_Lamp"),false);
+    CabPaintSource=p;
+    CabPaintMesh=p.Finish(this,RootComponent);
+    if(Career.CabPaint!=0) ApplyCabPaint();
+}
+
+// Recolours the painted cab panels for Career.CabPaint. Safe to call at any time, any number of times.
+void AHaulDriver::ApplyCabPaint()
+{
+    if(!CabPaintMesh || CabPaintSource.P.Num()==0) return;
+    const FLinearColor oldBody=Paint(CabBodyRgb), oldTrim=Paint(CabTrimRgb);
+    FLinearColor newBody=oldBody, newTrim=oldTrim;
+    if(Career.CabPaint!=0){
+        const FCabPaintDef& def=FCareerState::CabPaintDef(Career.CabPaint);
+        newBody=Paint(def.BodyRgb);
+        newTrim=Paint(def.TrimRgb);
+    }
+    TArray<FLinearColor> colors=CabPaintSource.C;
+    for(FLinearColor& c:colors){
+        if(c.Equals(oldBody,1.e-4f)) c=newBody;
+        else if(c.Equals(oldTrim,1.e-4f)) c=newTrim;
+    }
+    CabPaintMesh->CreateMeshSection_LinearColor(0,CabPaintSource.P,CabPaintSource.I,CabPaintSource.N,CabPaintSource.UV,colors,{},false,false);
 }
 

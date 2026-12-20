@@ -16,6 +16,7 @@ The external links come from a public list of free game-dev resources (offsyntax
 | Truck, cab and first drive | `Documentation/Phase 1.md`, `Documentation/Milestone 1.md` |
 | Freight board, mill, service station | `Documentation/M2_M3_Spec.md`, `Documentation/Milestone 2-3.md` |
 | Routes, industry stock, weather, time of day, encounters | `Documentation/M4_M5_Spec.md`, `Documentation/Milestone 4-5.md` |
+| Flatbed, radio, overlook, cab paint, options | `Documentation/M6_Spec.md`, `Documentation/Milestone 6.md` |
 | What each milestone looked like | the `.png` screenshots in `Documentation/` |
 | Build or package the game | `Build Unreal.cmd`, `Package Unreal.cmd` |
 | Create or change surface materials by script | `Tools/Materials.py` |

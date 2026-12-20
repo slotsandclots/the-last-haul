@@ -161,10 +161,11 @@ TSharedRef<FJsonObject> ContractToJson(const FContract& Contract)
     Obj->SetStringField(TEXT("Dispatcher"), Contract.Dispatcher);
     Obj->SetBoolField(TEXT("HeavyRouteOnly"), Contract.HeavyRouteOnly);
     Obj->SetBoolField(TEXT("IsReturnHaul"), Contract.IsReturnHaul);
+    Obj->SetNumberField(TEXT("TrailerType"), static_cast<int32>(Contract.TrailerType));
     return Obj;
 }
 
-bool JsonToContract(const TSharedPtr<FJsonObject>& Obj, FContract& OutContract)
+bool JsonToContract(const TSharedPtr<FJsonObject>& Obj, FContract& OutContract, bool bReadTrailerType = true)
 {
     if (!Obj.IsValid())
     {
@@ -214,6 +215,19 @@ bool JsonToContract(const TSharedPtr<FJsonObject>& Obj, FContract& OutContract)
     }
     Obj->TryGetBoolField(TEXT("HeavyRouteOnly"), Parsed.HeavyRouteOnly);
     Obj->TryGetBoolField(TEXT("IsReturnHaul"), Parsed.IsReturnHaul);
+
+    int32 TrailerTypeInt = -1;
+    if (bReadTrailerType &&
+        Obj->TryGetNumberField(TEXT("TrailerType"), TrailerTypeInt) &&
+        TrailerTypeInt >= static_cast<int32>(ETrailerType::DryVan) &&
+        TrailerTypeInt <= static_cast<int32>(ETrailerType::Flatbed))
+    {
+        Parsed.TrailerType = static_cast<ETrailerType>(TrailerTypeInt);
+    }
+    else
+    {
+        Parsed.TrailerType = ETrailerType::DryVan;
+    }
 
     Parsed.Id = FMath::Max(0, Parsed.Id);
     if (!FMath::IsFinite(Parsed.CargoMassKg))
@@ -301,6 +315,14 @@ TSharedRef<FJsonObject> CareerToJson(const FCareerState& State)
     Root->SetNumberField(TEXT("TimeOfDayHours"), State.TimeOfDayHours);
     Root->SetNumberField(TEXT("JobsSinceLastEvent"), State.JobsSinceLastEvent);
     Root->SetNumberField(TEXT("EconomyRecoveryHours"), State.EconomyRecoveryHours);
+
+    Root->SetNumberField(TEXT("CurrentTrailer"), static_cast<int32>(State.CurrentTrailer));
+    Root->SetNumberField(TEXT("Radio"), static_cast<int32>(State.Radio));
+    Root->SetNumberField(TEXT("RadioVolume"), State.RadioVolume);
+    Root->SetNumberField(TEXT("CabPaint"), State.CabPaint);
+    Root->SetNumberField(TEXT("SteeringFeel"), static_cast<int32>(State.SteeringFeel));
+    Root->SetBoolField(TEXT("UseKmh"), State.UseKmh);
+    Root->SetBoolField(TEXT("OverlookDiscovered"), State.OverlookDiscovered);
 
     TArray<int32> SortedSettled = State.SettledJobIds.Array();
     SortedSettled.Sort();
@@ -492,6 +514,50 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
         Candidate.EconomyRecoveryHours = FMath::Max(0., ParsedRecoveryHours);
     }
 
+    // Milestone 6 fields exist from schema v3 onward; older saves keep the defaults.
+    const bool bHasM6Fields = SchemaVersion >= 3;
+    if (bHasM6Fields)
+    {
+        int32 ParsedTrailerInt = static_cast<int32>(ETrailerType::DryVan);
+        if (Root->TryGetNumberField(TEXT("CurrentTrailer"), ParsedTrailerInt) &&
+            ParsedTrailerInt >= static_cast<int32>(ETrailerType::DryVan) &&
+            ParsedTrailerInt <= static_cast<int32>(ETrailerType::Flatbed))
+        {
+            Candidate.CurrentTrailer = static_cast<ETrailerType>(ParsedTrailerInt);
+        }
+
+        int32 ParsedRadioInt = static_cast<int32>(ERadioStation::Off);
+        if (Root->TryGetNumberField(TEXT("Radio"), ParsedRadioInt) &&
+            ParsedRadioInt >= static_cast<int32>(ERadioStation::Off) &&
+            ParsedRadioInt <= static_cast<int32>(ERadioStation::WeatherBand))
+        {
+            Candidate.Radio = static_cast<ERadioStation>(ParsedRadioInt);
+        }
+
+        int32 ParsedRadioVolume = 3;
+        if (Root->TryGetNumberField(TEXT("RadioVolume"), ParsedRadioVolume))
+        {
+            Candidate.RadioVolume = FMath::Clamp(ParsedRadioVolume, 0, MaxRadioVolume);
+        }
+
+        int32 ParsedCabPaint = 0;
+        if (Root->TryGetNumberField(TEXT("CabPaint"), ParsedCabPaint))
+        {
+            Candidate.CabPaint = FMath::Clamp(ParsedCabPaint, 0, CabPaintCount - 1);
+        }
+
+        int32 ParsedSteeringInt = static_cast<int32>(ESteeringFeel::Standard);
+        if (Root->TryGetNumberField(TEXT("SteeringFeel"), ParsedSteeringInt) &&
+            ParsedSteeringInt >= static_cast<int32>(ESteeringFeel::Gentle) &&
+            ParsedSteeringInt <= static_cast<int32>(ESteeringFeel::Quick))
+        {
+            Candidate.SteeringFeel = static_cast<ESteeringFeel>(ParsedSteeringInt);
+        }
+
+        Root->TryGetBoolField(TEXT("UseKmh"), Candidate.UseKmh);
+        Root->TryGetBoolField(TEXT("OverlookDiscovered"), Candidate.OverlookDiscovered);
+    }
+
     int32 MaxSeenJobId = Candidate.NextJobId - 1;
 
     const TArray<TSharedPtr<FJsonValue>>* SettledArray = nullptr;
@@ -511,7 +577,7 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
     const TSharedPtr<FJsonObject>* ActiveJobObj = nullptr;
     if (Root->TryGetObjectField(TEXT("ActiveJob"), ActiveJobObj) && ActiveJobObj)
     {
-        JsonToContract(*ActiveJobObj, Candidate.ActiveJob);
+        JsonToContract(*ActiveJobObj, Candidate.ActiveJob, bHasM6Fields);
         MaxSeenJobId = FMath::Max(MaxSeenJobId, Candidate.ActiveJob.Id);
     }
 
@@ -521,8 +587,13 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
         for (const TSharedPtr<FJsonValue>& Entry : *OffersArray)
         {
             FContract ParsedOffer;
-            if (Entry.IsValid() && Entry->Type == EJson::Object && JsonToContract(Entry->AsObject(), ParsedOffer))
+            if (Entry.IsValid() && Entry->Type == EJson::Object && JsonToContract(Entry->AsObject(), ParsedOffer, bHasM6Fields))
             {
+                // Older saves predate the flatbed: Pine Creek lumber offers pick it up on load.
+                if (!bHasM6Fields && ParsedOffer.OriginId == EFacilityId::PineCreek)
+                {
+                    ParsedOffer.TrailerType = ETrailerType::Flatbed;
+                }
                 if (ParsedOffer.Id > 0 && !ParsedOffer.CargoName.IsEmpty() && !Candidate.SettledJobIds.Contains(ParsedOffer.Id))
                 {
                     Candidate.Offers.Add(MoveTemp(ParsedOffer));
@@ -553,6 +624,18 @@ bool TryParseCareerFile(const FString& FilePath, FCareerState& OutState, FString
         {
             Candidate.SafeLoaded = (Candidate.Stage == EJobStage::Loaded);
         }
+    }
+
+    // An accepted but not yet loaded Pine Creek job from an older save also gets the yard's flatbed.
+    if (!bHasM6Fields && Candidate.Stage == EJobStage::Accepted && Candidate.ActiveJob.OriginId == EFacilityId::PineCreek)
+    {
+        Candidate.ActiveJob.TrailerType = ETrailerType::Flatbed;
+    }
+
+    // The flatbed only exists while a flatbed contract is loaded.
+    if (Candidate.Stage != EJobStage::Loaded || Candidate.ActiveJob.TrailerType != ETrailerType::Flatbed)
+    {
+        Candidate.CurrentTrailer = ETrailerType::DryVan;
     }
 
     Candidate.NextJobId = FMath::Max(Candidate.NextJobId, MaxSeenJobId + 1);
@@ -613,6 +696,147 @@ FString FCareerState::WeatherName(EWeatherType W)
     }
 }
 
+FString FCareerState::TrailerName(ETrailerType Type)
+{
+    switch (Type)
+    {
+    case ETrailerType::DryVan:
+        return TEXT("48 ft Dry Van");
+    case ETrailerType::Flatbed:
+        return TEXT("48 ft Flatbed");
+    default:
+        return TEXT("48 ft Dry Van");
+    }
+}
+
+FString FCareerState::RadioName(ERadioStation Station)
+{
+    switch (Station)
+    {
+    case ERadioStation::Off:
+        return TEXT("OFF");
+    case ERadioStation::NorthCountryAM:
+        return TEXT("WNCR 1240 AM North Country");
+    case ERadioStation::ValleyClassics:
+        return TEXT("WVLY 98.3 Valley Classics");
+    case ERadioStation::WeatherBand:
+        return TEXT("NOAA 162.475 Weather Band");
+    default:
+        return TEXT("OFF");
+    }
+}
+
+FString FCareerState::SteeringFeelName(ESteeringFeel Feel)
+{
+    switch (Feel)
+    {
+    case ESteeringFeel::Gentle:
+        return TEXT("Gentle");
+    case ESteeringFeel::Standard:
+        return TEXT("Standard");
+    case ESteeringFeel::Quick:
+        return TEXT("Quick");
+    default:
+        return TEXT("Standard");
+    }
+}
+
+const FCabPaintDef& FCareerState::CabPaintDef(int32 Index)
+{
+    // Index 0 must equal the M5 cab colours in Rig.cpp (red / trim).
+    static const FCabPaintDef Paints[CabPaintCount] =
+    {
+        { TEXT("Worn Fleet Red"), 0x943727, 0xe7c694 },
+        { TEXT("Northwoods Green"), 0x2f4f3a, 0xe3d3a4 },
+        { TEXT("Champlain Navy"), 0x24374f, 0xd5d9d6 },
+        { TEXT("Creamery White"), 0xd8cdab, 0x7a2f25 },
+        { TEXT("Granite Charcoal"), 0x2e3133, 0xc98a2b }
+    };
+    return Paints[FMath::Clamp(Index, 0, CabPaintCount - 1)];
+}
+
+double FCareerState::SteeringFactor() const
+{
+    switch (SteeringFeel)
+    {
+    case ESteeringFeel::Gentle:
+        return 0.80;
+    case ESteeringFeel::Quick:
+        return 1.25;
+    case ESteeringFeel::Standard:
+    default:
+        return 1.00;
+    }
+}
+
+ERadioStation FCareerState::CycleRadio()
+{
+    const int32 Current = FMath::Clamp(static_cast<int32>(Radio), 0, RadioStationCount - 1);
+    Radio = static_cast<ERadioStation>((Current + 1) % RadioStationCount);
+    return Radio;
+}
+
+int32 FCareerState::CycleRadioVolume()
+{
+    RadioVolume = (FMath::Clamp(RadioVolume, 0, MaxRadioVolume) + 1) % (MaxRadioVolume + 1);
+    return RadioVolume;
+}
+
+ESteeringFeel FCareerState::CycleSteeringFeel()
+{
+    switch (SteeringFeel)
+    {
+    case ESteeringFeel::Gentle:
+        SteeringFeel = ESteeringFeel::Standard;
+        break;
+    case ESteeringFeel::Standard:
+        SteeringFeel = ESteeringFeel::Quick;
+        break;
+    case ESteeringFeel::Quick:
+    default:
+        SteeringFeel = ESteeringFeel::Gentle;
+        break;
+    }
+    return SteeringFeel;
+}
+
+bool FCareerState::Repaint(FString& OutMessage)
+{
+    const double Discount = ServiceDiscountFactor();
+    const int32 Cost = FMath::RoundToInt32(static_cast<double>(RepaintCost) * Discount);
+
+    if (Cash < Cost)
+    {
+        OutMessage = FString::Printf(TEXT("Need $%d for a cab repaint (have $%d)"), Cost, Cash);
+        return false;
+    }
+
+    Cash -= Cost;
+    CabPaint = (FMath::Clamp(CabPaint, 0, CabPaintCount - 1) + 1) % CabPaintCount;
+    if (Discount < 0.999)
+    {
+        OutMessage = FString::Printf(TEXT("Repainted cab: %s for $%d (10%% loyalty discount)"), *CabPaintDef(CabPaint).Name, Cost);
+    }
+    else
+    {
+        OutMessage = FString::Printf(TEXT("Repainted cab: %s for $%d"), *CabPaintDef(CabPaint).Name, Cost);
+    }
+    return true;
+}
+
+bool FCareerState::DiscoverOverlook(FString& OutMessage)
+{
+    if (OverlookDiscovered)
+    {
+        OutMessage.Reset();
+        return false;
+    }
+
+    OverlookDiscovered = true;
+    OutMessage = TEXT("Discovered   /   Kettle Brook Overlook");
+    return true;
+}
+
 FCareerState::FCareerState()
 {
     RefreshOffers();
@@ -656,6 +880,14 @@ void FCareerState::ResetNewCareer()
     TimeOfDayHours = 10.5;
     JobsSinceLastEvent = 0;
     EconomyRecoveryHours = 0.;
+
+    CurrentTrailer = ETrailerType::DryVan;
+    Radio = ERadioStation::Off;
+    RadioVolume = 3;
+    CabPaint = 0;
+    SteeringFeel = ESteeringFeel::Standard;
+    UseKmh = false;
+    OverlookDiscovered = false;
 
     RefreshOffers();
 }
@@ -751,6 +983,7 @@ void FCareerState::RefreshOffers()
     Lumber.Dispatcher = TEXT("Pine Creek Timber");
     Lumber.HeavyRouteOnly = false;
     Lumber.IsReturnHaul = false;
+    Lumber.TrailerType = ETrailerType::Flatbed;
     Offers.Add(MoveTemp(Lumber));
 }
 
@@ -805,6 +1038,7 @@ bool FCareerState::CancelActiveJob(FString& OutMessage)
     ActiveJob = FContract();
     JobStartWear = Wear;
     SafeLoaded = false;
+    CurrentTrailer = ETrailerType::DryVan;
     RefreshOffers();
 
     OutMessage = FString::Printf(TEXT("Cancelled contract: %s   ($0 paid)"), *CancelledCargo);
@@ -848,6 +1082,16 @@ bool FCareerState::TryLoadAtFacility(EFacilityId AtFacility, bool bTrailerAttach
 
     Stage = EJobStage::Loaded;
     SafeLoaded = true;
+    if (ActiveJob.TrailerType == ETrailerType::Flatbed)
+    {
+        CurrentTrailer = ETrailerType::Flatbed;
+        OutMessage = FString::Printf(
+            TEXT("Yard swapped your van for a loaded flatbed (%.0f lb) and is holding the van   /   Deliver to %s"),
+            ActiveJob.CargoMassKg * KgToPounds,
+            *FacilityName(ActiveJob.DestId));
+        return true;
+    }
+
     OutMessage = FString::Printf(
         TEXT("Loaded %s (%.0f lb)   /   Deliver to %s"),
         *ActiveJob.CargoName,
@@ -977,6 +1221,8 @@ bool FCareerState::TryUnloadAtFacility(EFacilityId AtFacility, bool bTrailerAtta
     ActiveJob = FContract();
     JobStartWear = Wear;
     SafeLoaded = false;
+    const bool bVanReturned = CurrentTrailer == ETrailerType::Flatbed;
+    CurrentTrailer = ETrailerType::DryVan;
     RefreshOffers();
 
     if (bUsedReverse)
@@ -993,6 +1239,11 @@ bool FCareerState::TryUnloadAtFacility(EFacilityId AtFacility, bool bTrailerAtta
             TEXT("Delivered %s   /   Credited +$%d"),
             *LastReceipt.CargoName,
             TotalPaid);
+    }
+
+    if (bVanReturned)
+    {
+        OutMessage += TEXT("   /   Van back on the fifth wheel");
     }
 
     return true;

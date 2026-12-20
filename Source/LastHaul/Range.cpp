@@ -44,10 +44,33 @@ void AHaulDriver::MakeRange()
     auto random=[&](double a,double b)->double{return rand.FRandRange(a,b);};
     FBatch land,road,paint,props,trees,water,lamps;
     auto ground=[](double x,double y,double h=0.){return V(x,y,Elevation(x)+h);};
+    // Kettle Brook hollow: the ground north of the overlook (X=33000..39000, Y>=2000) falls away to the lowland.
+    // It lies wholly beyond the driver's 18.5 m roadside limit, so no vehicle can ever stand on it.
+    const double hollowX0=33000,hollowX1=39000,hollowY0=2000,hollowY1=10000;
+    auto hollowZ=[&](double x,double y)->double{
+        const double level=Elevation(x)-6.;
+        if(x<=hollowX0 || x>=hollowX1 || y<=hollowY0) return level;
+        auto ease=[](double t){t=FMath::Clamp(t,0.,1.);return t*t*(3.-2.*t);};
+        const double across=ease((x-hollowX0)/1500.)*ease((hollowX1-x)/1500.);
+        if(y>hollowY1) return FMath::Lerp(level,-19.,across);
+        const double bed=FMath::Lerp(60.,-12.,FMath::Clamp((y-4600.)/5400.,0.,1.));
+        return FMath::Lerp(level,bed,across*ease((y-hollowY0)/2600.));
+    };
+    // Ground kept free of the random trees, brush and pebbles: the overlook loop, its hollow and its highway signs.
+    auto overlookClear=[&](double x,double y)->bool{
+        return (x>28300 && x<40900 && y>300 && y<2400)
+            || (x>hollowX0-150 && x<hollowX1+150 && y>=hollowY0 && y<17300)
+            || (fabs(x-15000)<450 && y>300 && y<1500)
+            || (y<-300 && y>-1500 && (fabs(x-52400)<450 || fabs(x-40750)<520));
+    };
+    FBatch scratch;
     // A 2.28 km stadium circuit. Both straights share exactly the same hill.
     for(double x=-22000;x<89500;x+=250){
+        const bool atHollow=x>=hollowX0 && x<hollowX1;
         for(double y=-26500;y<10000;y+=3650){
-            land.Quad(ground(x,y,-6),ground(x+250,y,-6),ground(x+250,y+3650,-6),ground(x,y+3650,-6),0x898445,530);
+            if(atHollow && y>0) continue;
+            const double y1=(atHollow && y>-1000)?hollowY0:y+3650;
+            land.Quad(ground(x,y,-6),ground(x+250,y,-6),ground(x+250,y1,-6),ground(x,y1,-6),0x898445,530);
         }
     }
     land.Box({33000,-7000,-69},{500000,500000,100},0x72763e);
@@ -68,7 +91,8 @@ void AHaulDriver::MakeRange()
         const bool atCutoff=x>=54000&&x<56500;
         const bool atCutoffCenter=x>=54750&&x<55750;
         const bool openWestSouth=(x>=56000&&x<67000)||(x>=-5250&&x<6250)||(x>=10250&&x<14750);
-        segment(ground(x,0),ground(x+250,0),V::RightVector,V::RightVector,x>=-9500&&x<8750,false,atCutoff,atCutoffCenter);
+        const bool openNorth=(x>=-9500&&x<8750)||(x>=29000&&x<40500);
+        segment(ground(x,0),ground(x+250,0),V::RightVector,V::RightVector,openNorth,false,atCutoff,atCutoffCenter);
         segment(ground(x+250,-2*Radius),ground(x,-2*Radius),-V::RightVector,-V::RightVector,openWestSouth,x>=68250&&x<73000,atCutoff,atCutoffCenter);
     }
     for(int side:{-1,1}){
@@ -162,7 +186,8 @@ void AHaulDriver::MakeRange()
         block(x,y,16,16);
     };
     routeShield(10200,720,TEXT("US 2"),TEXT("EAST"),true,1);
-    routeShield(34500,720,TEXT("VT 14"),TEXT("NORTH"),false,1);
+    // Moved east from X=34500 to stand clear of the Kettle Brook Overlook pad.
+    routeShield(42300,720,TEXT("VT 14"),TEXT("NORTH"),false,1);
     routeShield(53200,-14720,TEXT("US 2"),TEXT("WEST"),true,-1);
     routeShield(29000,-14720,TEXT("VT 14"),TEXT("SOUTH"),false,-1);
 
@@ -180,7 +205,9 @@ void AHaulDriver::MakeRange()
         props.Box(endP+V(0,0,46),{18,18,96},0x61503c);
     };
     timberGuardrail(14800,22800,-690);
-    timberGuardrail(28000,41000,690);
+    // The crest rail is split around the Kettle Brook Overlook loop (X=28950..40550).
+    timberGuardrail(28000,28800,690);
+    timberGuardrail(40700,41980,690);
     timberGuardrail(36000,49000,-14690);
     timberGuardrail(12000,18500,-13310);
 
@@ -262,6 +289,7 @@ void AHaulDriver::MakeRange()
     };
     for(double x=9800;x<78700;x+=1600)for(int side:{-1,1}){
         if(side>0 && x<10600)continue;
+        if(side>0 && x>28900 && x<40600)continue;
         if(side<0 && ((x>55600 && x<67400) || (x>67900 && x<73500) || (x>=9800 && x<=15200) || (x>=-6400 && x<=7400) || fabs(x-55200)<1200))continue;
         V p=ground(x,side>0?527:-14527,-4);
         props.Box(p+V(0,0,49),{12,12,98},0xd3ccb9);
@@ -583,6 +611,301 @@ void AHaulDriver::MakeRange()
             props.Box({wx,-15760,11},{620,24,22},0x6b5842);
         props.Box({10020,-15760,65},{18,18,136},0x66543f);
         props.Box({10020,-15760,112},{20,20,14},0xf4b731);
+    }
+
+    // Kettle Brook Overlook (optional scenic pull-through on the outer side of US 2 at the hill crest).
+    // Entry taper X=28950..32150, gravel pad X=32150..37350 / Y=600..1800, exit taper X=37350..40550.
+    // All drivable ground follows Elevation(x). Every solid prop stands outside OnOverlookLoop.
+    {
+        const double padX0=OverlookPadX0, padX1=OverlookPadX1, padMid=(OverlookPadX0+OverlookPadX1)*.5;
+        FRandomStream okRand(1406);
+        auto okr=[&](double a,double b)->double{return okRand.FRandRange(a,b);};
+
+        // Gravel loop and pad, tucked under the asphalt edge so it blends into the highway shoulder.
+        for(double x=OverlookEntryX;x<OverlookExitX-1.;x+=200){
+            const double x1=x+200;
+            const double w0=OverlookOuterEdge(x)-435., w1=OverlookOuterEdge(x1)-435.;
+            const double m0=FMath::Min(70.,w0*.5), m1=FMath::Min(70.,w1*.5);
+            land.Quad(ground(x,428,-.6),ground(x1,428,-.6),ground(x1,435.+w1+m1,-.6),ground(x,435.+w0+m0,-.6),0x8e806b,300);
+            const double c0=FMath::Max(w0,4.), c1=FMath::Max(w1,4.);
+            land.Quad(ground(x,435.+c0*.2,-.25),ground(x1,435.+c1*.2,-.25),ground(x1,435.+c1*.88,-.25),ground(x,435.+c0*.88,-.25),0x7c705d,300);
+        }
+        // Dashed edge line across the open mouth of the loop, as at the other pull-offs.
+        for(double x=29250;x<40500;x+=1500) for(int k=0;k<2;k++){
+            const double d0=x+k*250., d1=d0+250.;
+            paint.Quad(ground(d0,380,1.65),ground(d1,380,1.65),ground(d1,391,1.65),ground(d0,391,1.65),0xe8dfbf,315);
+        }
+
+        // Timber-edged grass island between the highway shoulder and the pad (X=33400..36100, Y=505..585).
+        for(double x=33400;x<36100;x+=300){
+            for(double ty:{505.,585.}) props.Beam(ground(x,ty,9),ground(x+300,ty,9),16,18,0x61503c);
+            land.Quad(ground(x,513,16),ground(x+300,513,16),ground(x+300,577,16),ground(x,577,16),0x7f8043,200);
+        }
+        for(double tx:{33400.,36100.}) props.Beam(ground(tx,497,9),ground(tx,593,9),16,18,0x61503c);
+        for(double rx:{33480.,padMid,36020.}){
+            V p=ground(rx,545);
+            props.Box(p+V(0,0,58),{12,12,98},0xd3ccb9);
+            props.Box(p+V(0,0,97),{14,14,11},0xf6a339);
+        }
+        block(padMid,545,2700,90);
+        // Old granite mile marker at the west tip of the island.
+        {
+            V p=ground(33330,545);
+            props.Box(p+V(0,0,44),{18,32,100},0xa7a59c,FRotator(2,0,3));
+            props.Box(p+V(0,0,2),{34,46,10},0x8d8b83);
+            label(p+V(-11,0,66),180,11,TEXT("US 2"),FColor(62,62,58));
+            block(33330,545,34,46);
+        }
+
+        // Low timber guard rail along the valley edge of the pad, with boulders closing both ends.
+        timberGuardrail(padX0,padX1,1835);
+        block(padMid,1835,padX1-padX0,22);
+        auto boulder=[&](double x,double y,double s,double yaw){
+            V p=ground(x,y);
+            props.Box(p+V(0,0,s*.3),{s*1.25,s,s*.8},0x77746b,FRotator(7,yaw,5));
+            props.Box(p+V(s*.5,s*.3,s*.2),{s*.6,s*.55,s*.45},0x8a877d,FRotator(-6,yaw+40.,9));
+            block(x,y,s*1.3,s*1.3);
+        };
+        boulder(31350,1720,88,20);
+        boulder(31750,1860,104,65);
+        boulder(32050,1905,80,130);
+        boulder(37450,1905,84,15);
+        boulder(37750,1860,100,100);
+        boulder(38150,1720,92,50);
+
+        // Shuttered rest-area hut behind the west end of the rail: closed, but swept and kept up by locals.
+        {
+            V p=ground(32600,2090);
+            block(32600,2090,600,420);
+            props.Box(p+V(0,0,4),{600,420,36},0x73716b);
+            props.Box(p+V(0,0,150),{560,380,270},0x6c5a47);
+            props.Box(p+V(0,0,298),{552,220,30},0x6c5a47);
+            for(double sx:{-280.,280.}) for(double sy:{-190.,190.})
+                props.Box(p+V(sx,sy,150),{20,20,272},0x4a3d30);
+            for(int s:{-1,1}) props.Box(p+V(0,s*112.,311),{640,250,18},0x3d4340,FRotator(0,0,s*15));
+            // Barred door, two boarded shutters and a plain notice on the front (-Y) wall.
+            props.Box(p+V(-130,-192,118),{96,8,200},0x284e3d);
+            props.Box(p+V(-130,-198,122),{132,6,14},0x857157);
+            props.Box(p+V(-88,-200,122),{12,6,18},0x2c3234);
+            for(double wx:{50.,185.}){
+                props.Box(p+V(wx,-192,165),{104,8,92},0x4a3d30);
+                for(double bz:{138.,192.}) props.Box(p+V(wx,-197,bz),{110,5,10},0x3a3027);
+            }
+            props.Box(p+V(118,-194,250),{250,6,40},0xf1e7d5);
+            label(p+V(118,-198,250),-90,22,TEXT("REST AREA CLOSED"),FColor(58,46,36));
+            // Neat stack of split firewood against the east wall.
+            for(int row=0;row<3;row++) for(int k=0;k<5;k++){
+                const double lx=298.+k*24.+(row%2)*12., lz=30.+row*22.;
+                props.Round(p+V(lx,-150,lz),p+V(lx,-60,lz),12,(k+row)%2?0x6a5038:0x7c6146,8);
+            }
+        }
+
+        // Rustic routed-timber name sign behind the rail, facing the pad and the highway.
+        {
+            V p=ground(33700,1895);
+            for(double sx:{-420.,420.}){
+                props.Round(p+V(sx,0,0),p+V(sx,0,262),14,0x5a4530,10);
+                block(33700.+sx,1895,30,30);
+            }
+            props.Box(p+V(0,0,254),{960,22,12},0x4a3826);
+            props.Box(p+V(0,0,190),{900,14,112},0x6b5237);
+            props.Box(p+V(0,-6,190),{872,6,88},0x4f3b27);
+            label(p+V(0,-11,192),-90,58,TEXT("KETTLE BROOK OVERLOOK"),FColor(240,222,170));
+            props.Box(p+V(0,0,112),{520,12,38},0x6b5237);
+            label(p+V(0,-8,112),-90,22,TEXT("US 2   /   EST. 1936"),FColor(226,208,160));
+        }
+
+        // Picnic tables on the grass ledge between the rail and the slope.
+        auto picnic=[&](double x,double y,double yawDeg){
+            const V p(x,y,hollowZ(x,y));
+            const FRotator rot(0,yawDeg,0);
+            const FQuat q=rot.Quaternion();
+            props.Box(p+q.RotateVector({0,0,78}),{190,80,7},0x857159,rot);
+            for(double by:{-64.,64.}) props.Box(p+q.RotateVector({0,by,46}),{190,28,6},0x7a6650,rot);
+            for(double lx:{-68.,68.}){
+                props.Beam(p+q.RotateVector({lx,-78,0}),p+q.RotateVector({lx,30,76}),9,9,0x5d4b39);
+                props.Beam(p+q.RotateVector({lx,78,0}),p+q.RotateVector({lx,-30,76}),9,9,0x5d4b39);
+                props.Box(p+q.RotateVector({lx,0,42}),{9,156,7},0x5d4b39,rot);
+            }
+            block(x,y,200,170);
+        };
+        picnic(34800,2080,0);
+        picnic(35600,2110,12);
+
+        // Weathered interpretive board under a small shingle roof.
+        {
+            V p=ground(36300,1885);
+            for(double sx:{-125.,125.}) props.Box(p+V(sx,0,112),{12,12,236},0x5d4b39);
+            props.Box(p+V(0,0,165),{270,10,126},0x6b5237);
+            props.Box(p+V(0,-5,165),{252,4,110},0xcfc6ae);
+            for(int s:{-1,1}) props.Box(p+V(0,s*24.,240),{300,60,8},0x3d4340,FRotator(0,0,s*20));
+            label(p+V(0,-8,200),-90,20,TEXT("KETTLE BROOK"),FColor(54,44,34));
+            label(p+V(0,-8,168),-90,10,TEXT("SPRING-FED. RUNS NORTH TO THE RIVER."),FColor(70,58,46));
+            label(p+V(0,-8,140),-90,10,TEXT("KEPT UP BY THE MILLHAVEN GRANGE"),FColor(70,58,46));
+            block(36300,1885,270,20);
+        }
+
+        // Stone cairn at the east end of the ledge.
+        {
+            const V c(36950,1935,hollowZ(36950,1935));
+            double r=52., z=0.;
+            for(int k=0;k<6;k++){
+                const double tall=26.-k*2.;
+                const V o(k%2?4.:-3.,k%2?-3.:4.,z);
+                props.Tube(c+o,c+o+V(0,0,tall),r,r*.86,k%2?0x7b7a72:0x8d8a80,7);
+                z+=tall; r*=.8;
+            }
+            block(36950,1935,110,110);
+        }
+
+        // One warm lamp over the east end of the pad, lit at dusk with the other yard lamps.
+        yardLamp(37150,1890,-90);
+        block(37150,1890,30,30);
+
+        // Highway signs. Eastbound boards stand on the outer verge, westbound boards on the inner verge, all clear of the lanes.
+        sign(15000,760,TEXT("SCENIC OVERLOOK 1/4 MI"),0x5c4632,1);
+        sign(52400,-780,TEXT("SCENIC OVERLOOK 1/4 MI"),0x5c4632,-1);
+        auto entrySign=[&](double x,double y,int direction){
+            const double w=700.;
+            V p=ground(x,y);
+            for(double sy:{-230.,230.}){
+                props.Box(p+V(0,sy,116),{11,11,238},0x736752);
+                block(x,y+sy,15,15);
+            }
+            props.Box(p+V(0,0,250),{12,w,112},0xf1e7d5);
+            props.Box(p+V(-direction*7.,0,250),{5,w-9.,104},0x5c4632);
+            label(p+V(-direction*11.,-65,250),direction==1?180:0,42,TEXT("KETTLE BROOK OVERLOOK"),FColor::White);
+            // Arrow toward the overlook (+Y): right for eastbound drivers, left for westbound.
+            const double fx=-direction*10.5;
+            props.Beam(p+V(fx,212,250),p+V(fx,318,250),2,13,0xf1e7d5);
+            for(int z:{-1,1}) props.Beam(p+V(fx,324,250),p+V(fx,286,250.+z*36.),2,13,0xf1e7d5);
+        };
+        entrySign(28850,820,1);
+        entrySign(40750,-820,-1);
+
+        // The view: a grassy hollow falling away north of the rail.
+        for(double x=hollowX0;x<hollowX1;x+=250) for(double y=hollowY0;y<hollowY1;y+=400){
+            auto at=[&](double px,double py){return V(px,py,hollowZ(px,py));};
+            const bool low=hollowZ(x+125,y+200)<Elevation(x)-260.;
+            land.Quad(at(x,y),at(x+250,y),at(x+250,y+400),at(x,y+400),low?0x7f8043:0x898445,530);
+        }
+        // Kettle Brook: rises at a spring on the east rim, tumbles down the hollow wall in a short falls,
+        // then winds north across the floor and out over the lowland.
+        const TArray<FVector2D> kettlePts={
+            {38960,5150},{38450,5230},{37900,5330},{37450,5560},{37000,6050},{36650,6800},
+            {36450,7700},{36550,8700},{36350,10000},{36100,12000},{36400,14500},{36000,17600}
+        };
+        auto segDist=[](double x,double y,FVector2D a,FVector2D b)->double{
+            const FVector2D q(x,y), ab=b-a;
+            const double len2=FVector2D::DistSquared(a,b);
+            const double t=len2>1.?FMath::Clamp(FVector2D::DotProduct(q-a,ab)/len2,0.,1.):0.;
+            return FVector2D::Distance(q,a+ab*t);
+        };
+        auto nearKettle=[&](double x,double y,double margin)->bool{
+            for(int i=0;i+1<kettlePts.Num();i++)
+                if(segDist(x,y,kettlePts[i],kettlePts[i+1])<margin) return true;
+            return false;
+        };
+        {
+            TArray<V> bk;
+            for(int i=0;i+1<kettlePts.Num();i++){
+                const FVector2D a=kettlePts[i], b=kettlePts[i+1];
+                const int n=FMath::Max(1,int(ceil(FVector2D::Distance(a,b)/200.)));
+                for(int k=0;k<n;k++){
+                    const FVector2D c=a+(b-a)*(double(k)/n);
+                    bk.Add(V(c.X,c.Y,hollowZ(c.X,c.Y)));
+                }
+            }
+            const FVector2D mouth=kettlePts.Last();
+            bk.Add(V(mouth.X,mouth.Y,hollowZ(mouth.X,mouth.Y)));
+            TArray<V> perp;
+            perp.SetNum(bk.Num());
+            for(int i=0;i<bk.Num();i++){
+                V d=V::ZeroVector;
+                if(i>0) d+=(bk[i]-bk[i-1]).GetSafeNormal2D();
+                if(i+1<bk.Num()) d+=(bk[i+1]-bk[i]).GetSafeNormal2D();
+                d=d.GetSafeNormal2D();
+                perp[i]=V(-d.Y,d.X,0);
+            }
+            for(int i=0;i+1<bk.Num();i++){
+                const V a=bk[i], b=bk[i+1];
+                const bool falls=a.X>37480;
+                const double hw=falls?95.:(a.Y>hollowY1?170.:130.);
+                auto ribbon=[&](FBatch& batch,double s,double z,uint32 col){
+                    V dz(0,0,z);
+                    batch.Quad(a-perp[i]*s+dz,b-perp[i+1]*s+dz,b+perp[i+1]*s+dz,a+perp[i]*s+dz,col,380);
+                };
+                ribbon(land,hw+60.,3.,0x7a6f59);
+                ribbon(water,hw,6.5,falls?0x8fb0b8:0x4c6b78);
+                ribbon(water,hw*.5,7.2,falls?(i%2?0xe9f0ee:0xc4d6d8):0x3a5664);
+                // Ledge stones either side of the white water.
+                if(falls && i%2==0) for(int side:{-1,1})
+                    props.Box(a+perp[i]*(side*(hw+75.))+V(0,0,22),{120,105,90},i%4?0x747066:0x85827a,FRotator(8,i*37.,6));
+            }
+            // Stone-ringed spring pool on the rim and a foaming plunge pool at the foot of the falls.
+            const V spring(39030,5150,Elevation(39030)-6.);
+            water.Round(spring+V(0,0,1),spring+V(0,0,7),135,0x3a5664,12);
+            for(int k=0;k<8;k++){
+                if(k==4) continue;
+                const double ang=k*PI/4.;
+                props.Box(spring+V(cos(ang)*150.,sin(ang)*150.,10),{70,56,44},k%2?0x747066:0x85827a,FRotator(5,k*45.,7));
+            }
+            const V plunge(37450,5560,hollowZ(37450,5560));
+            water.Round(plunge+V(0,0,5),plunge+V(0,0,9),230,0x4c6b78,14);
+            water.Round(plunge+V(40,-10,9),plunge+V(40,-10,10.5),100,0xe2ebe9,10);
+        }
+
+        // Autumn maples and birches in red, orange and gold, with a few dark spruce for contrast.
+        FBatch vista;
+        constexpr uint32 maple[]={0x95412a,0xae4f20,0xc16b2b,0xb23a26,0xc89437};
+        constexpr uint32 birch[]={0xe3a234,0xd9b540};
+        auto leafy=[&](V p,double h,uint32 tint,uint32 bark){
+            vista.Tube(p,p+V(0,0,h*.72),h*.021,h*.009,bark,6,false);
+            for(int j=0;j<3;j++){
+                const double ox=okr(-.14,.14), oy=okr(-.14,.14), oz=okr(.52,.88);
+                V o=p+V(ox,oy,oz)*h;
+                double r=okr(.152,.269)*h;
+                vista.Tube(o-V(0,0,r),o-V(0,0,r*.18),r*.22,r,tint,7,false);
+                vista.Tube(o-V(0,0,r*.18),o+V(0,0,r*.62),r,r*.84,tint,7,false);
+                vista.Tube(o+V(0,0,r*.62),o+V(0,0,r),r*.84,2,tint,7,false);
+            }
+        };
+        auto plant=[&](V p,double h){
+            const double kind=okr(0,1);
+            if(kind<.5) leafy(p,h,maple[okRand.RandRange(0,4)],0x4c3828);
+            else if(kind<.82) leafy(p,h*.9,birch[okRand.RandRange(0,1)],0xe4dfd0);
+            else{
+                vista.Tube(p,p+V(0,0,h*.72),h*.021,h*.009,0x4c3828,6,false);
+                for(int tier=0;tier<4;tier++){
+                    const double z=h*(.19+.155*tier);
+                    vista.Tube(p+V(0,0,z),p+V(0,0,z+h*.365),h*(.223-.033*tier),2,0x244636,8,false);
+                }
+            }
+        };
+        // Young trees in the hollow and taller ones on the lowland beyond, leaving the brook and the line of sight to the falls open.
+        for(int n=0;n<150;n++){
+            const double x=okr(hollowX0+100,hollowX1-100), y=okr(3200,16800);
+            if(y>hollowY1 && (x<34500 || x>37500)) continue;
+            if(nearKettle(x,y,420) || segDist(x,y,{35000,1900},{38500,5200})<650) continue;
+            plant(V(x,y,hollowZ(x,y)-35.),y>hollowY1?okr(900,1900):okr(480,1000));
+        }
+        // Trees flanking the tapers, well outside the drivable loop.
+        for(int n=0;n<34;n++){
+            const double x=n%2?okr(37700,40700):okr(29200,31200);
+            const double y=okr(OverlookOuterEdge(x)+480.,n%2?2330.:2080.);
+            block(x,y,47,47);
+            plant(V(x,y,hollowZ(x,y)-29.),okr(800,1500));
+        }
+        vista.Finish(Range,root);
+
+        // Nearer layered ridgelines north of the hollow, in front of the far mountains.
+        const double ridges[][5]={
+            {30000,27000,3400,9500,2400},{41500,30000,4200,12500,3100},{24500,36000,5200,14500,3600},
+            {35500,38000,6400,17000,4200},{47500,40000,5800,16000,4000}
+        };
+        constexpr uint32 ridgeTint[]={0x7d6a3a,0x86703a,0x5f6f58,0x566a5c,0x4d615b};
+        for(int i=0;i<5;i++)
+            land.Tube(V(ridges[i][0],ridges[i][1],-60),V(ridges[i][0],ridges[i][1],ridges[i][2]),ridges[i][3],ridges[i][4],ridgeTint[i],11);
     }
 
     // Pine Creek Sawmill (X=-5200..6200, Y=-14000..-19400, flat Elevation==0):
@@ -1241,24 +1564,27 @@ void AHaulDriver::MakeRange()
                 (x>9600 && x<15400 && y<-13800 && y>-16400) ||
                 hypot(x-31500,y-3200)<1550 || hypot(x-44500,y+17200)<1450 || hypot(x-23500,y+16200)<1250 ||
                 inRiver(x,y,750) || inCutoffStream(x,y,500) || fabs(y+915)<210)continue;
-            if(dist<2020)block(x,y,47,47);
+            // Trees on the overlook are drawn into a discarded batch so the random sequence, and so every other tree, is unchanged.
+            const bool cleared=overlookClear(x,y);
+            FBatch& grove=cleared?scratch:trees;
+            if(dist<2020 && !cleared)block(x,y,47,47);
             V p=ground(x,y,-35);
             double h=random(820,2210);
-            trees.Tube(p,p+V(0,0,h*.72),h*.021,9,0x4c3828,6,false);
+            grove.Tube(p,p+V(0,0,h*.72),h*.021,9,0x4c3828,6,false);
             if(random(0,1)<.57){
                 uint32 tint=n%3?0x244636:0x37523a;
                 for(int tier=0;tier<4;tier++){
                     double z=h*(.19+.155*tier);
-                    trees.Tube(p+V(0,0,z),p+V(0,0,z+h*.365),h*(.223-.033*tier),2,tint,8,false);
+                    grove.Tube(p+V(0,0,z),p+V(0,0,z+h*.365),h*(.223-.033*tier),2,tint,8,false);
                 }
             }else{
                 uint32 tint=leaves[rand.RandRange(0,6)];
                 for(int j=0;j<3;j++){
                     V o=p+V(random(-.14,.14),random(-.14,.14),random(.52,.88))*h;
                     double r=random(.152,.269)*h;
-                    trees.Tube(o-V(0,0,r),o-V(0,0,r*.18),r*.22,r,tint,7,false);
-                    trees.Tube(o-V(0,0,r*.18),o+V(0,0,r*.62),r,r*.84,tint,7,false);
-                    trees.Tube(o+V(0,0,r*.62),o+V(0,0,r),r*.84,2,tint,7,false);
+                    grove.Tube(o-V(0,0,r),o-V(0,0,r*.18),r*.22,r,tint,7,false);
+                    grove.Tube(o-V(0,0,r*.18),o+V(0,0,r*.62),r,r*.84,tint,7,false);
+                    grove.Tube(o+V(0,0,r*.62),o+V(0,0,r),r*.84,2,tint,7,false);
                 }
             }
         }
@@ -1282,8 +1608,9 @@ void AHaulDriver::MakeRange()
         V p=ground(x,y,-9);
         double size=random(18,68);
         auto color=i%5==0?0x937031:i%3?0x646330:0x6d7738;
-        land.Tube(p,p+V(0,0,size*.9),size*1.2,size*.56,color,6);
-        land.Tube(p+V(size*.7,0,0),p+V(size*.7,0,size*.6),size,size*.5,color,5);
+        FBatch& tuft=overlookClear(x,y)?scratch:land;
+        tuft.Tube(p,p+V(0,0,size*.9),size*1.2,size*.56,color,6);
+        tuft.Tube(p+V(size*.7,0,0),p+V(size*.7,0,size*.6),size,size*.5,color,5);
     }
     for(int i=0;i<2500;i++){
         double x=random(First,Last);
@@ -1295,7 +1622,8 @@ void AHaulDriver::MakeRange()
         if(x>9600 && x<15400 && y<-13800 && y>-16400)continue;
         if(x>67900 && x<73500 && y<-13000)continue;
         double size=random(4,18);
-        land.Box(ground(x,y,-4),{size*1.5,size,size*.82},i%2?0x81715a:0xb5a479,FRotator(5,x,9));
+        FBatch& pebble=overlookClear(x,y)?scratch:land;
+        pebble.Box(ground(x,y,-4),{size*1.5,size,size*.82},i%2?0x81715a:0xb5a479,FRotator(5,x,9));
     }
     // A few pavement repairs, all flush with the driving surface.
     for(int i=0;i<35;i++){

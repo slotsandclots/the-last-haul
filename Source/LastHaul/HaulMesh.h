@@ -163,10 +163,30 @@ inline bool InRoadsideEventZone(V p)
 {
     return p.X>=10200 && p.X<=14800 && p.Y>=-15600 && p.Y<=-14250;
 }
+// Kettle Brook Overlook: optional gravel pull-through on the outer (north) side of US 2 at the hill crest.
+// Entry taper X=28950..32150, parking pad X=32150..37350, exit taper X=37350..40550. Ground follows Elevation(x).
+constexpr double OverlookEntryX=28950,OverlookPadX0=32150,OverlookPadX1=37350,OverlookExitX=40550;
+constexpr double OverlookRoadEdge=435,OverlookPadY0=600,OverlookPadY1=1800;
+// Outer (north) edge of the drivable loop at a given X. Equals the highway edge outside the loop.
+inline double OverlookOuterEdge(double x)
+{
+    if(x<=OverlookEntryX || x>=OverlookExitX) return OverlookRoadEdge;
+    const double t=x<OverlookPadX0?(x-OverlookEntryX)/(OverlookPadX0-OverlookEntryX)
+        :x>OverlookPadX1?(OverlookExitX-x)/(OverlookExitX-OverlookPadX1):1.;
+    return OverlookRoadEdge+(OverlookPadY1-OverlookRoadEdge)*t*t*(3.-2.*t);
+}
+inline bool InOverlookZone(V p)
+{
+    return p.X>=OverlookPadX0 && p.X<=OverlookPadX1 && p.Y>=OverlookPadY0 && p.Y<=OverlookPadY1;
+}
+inline bool OnOverlookLoop(V p)
+{
+    return p.Y>=OverlookRoadEdge && p.X>OverlookEntryX && p.X<OverlookExitX && p.Y<=OverlookOuterEdge(p.X);
+}
 inline ESurface SurfaceAt(V p)
 {
     if(OnBridgeSeam(p) || (fabs(p.X-55200)<460 && (fabs(p.Y+5600)<45 || fabs(p.Y+8400)<45))) return ESurface::BridgeSeam;
-    if(OnGravelApron(p) || OnPineCreekGravel(p) || OnCutoffGravel(p) || InRoadsideEventZone(p)) return ESurface::Gravel;
+    if(OnGravelApron(p) || OnPineCreekGravel(p) || OnCutoffGravel(p) || InRoadsideEventZone(p) || OnOverlookLoop(p)) return ESurface::Gravel;
     if(RoadDistance(p.X,p.Y)<435 || OnRidgeCutoff(p) || OnCutoffBridge(p) || InMillhavenYard(p) || InRivertonYard(p) || InPineCreekYard(p)) return ESurface::Asphalt;
     return ESurface::Dirt;
 }
