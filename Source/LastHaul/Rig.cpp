@@ -115,7 +115,55 @@ void AHaulDriver::MakeRig()
     for(int j=0;j<6;j++)b.Box({43.,39.+j*4.,207},{1,1,7},steel);
     b.Box({46,86,207},{4,31,8},0x322721);
     b.Box({43,86,207},{2,24,1.5},trim);
-    // Road speed, engine revs, air and oil. Needles rotate about local X.
+    // Warm cab dash accent trim, brass gauge surround, and classic air-brake dash valves.
+    b.Box({46.8,49,213.3},{0.6,106,0.9},trim);
+    b.Box({46.8,0,196.7},{0.6,204,0.9},trim);
+    b.Box({39.8,-47,221.1},{0.6,84.4,0.8},trim);
+    b.Box({39.8,-47,202.9},{0.6,84.4,0.8},trim);
+    for(double ey:{-88.8,-5.2}) b.Box({39.8,ey,212.0},{0.6,0.8,18.8},trim);
+    l.Box({41.5,-47,222.0},{1.2,80,0.5},0xffb85e);
+    // Yellow tractor park valve (diamond) and red trailer air supply valve (octagon).
+    b.Round({47,1,200.5},{43.6,1,200.5},0.75,steel,8);
+    b.Box({42.8,1,200.5},{1.5,3.0,3.0},0xe6b422,FRotator(0,0,45));
+    b.Round({47,7,200.5},{43.6,7,200.5},0.75,steel,8);
+    b.Round({43.6,7,200.5},{42.1,7,200.5},1.75,0xc82b1e,8);
+    // Upper cab console with CB radio and hanging coiled microphone (clear of windshield & mirrors).
+    b.Box({66,0,286.5},{26,68,7},0x26211e);
+    b.Box({52.8,0,284.2},{1.0,66,1.5},trim);
+    b.Box({62,6,280.5},{18,26,7},black);
+    b.Box({52.8,6,280.5},{0.8,24,5.8},steel);
+    l.Box({52.2,12.5,281.2},{0.4,5.2,2.0},0xff9a38);
+    l.Box({52.2,3.0,281.2},{0.4,6.2,1.8},0x9ce29a);
+    for(double ky:{-3.5,0.5,16.5}) b.Round({52.6,6.+ky,279.0},{51.2,6.+ky,279.0},0.95,0x222528,10);
+    b.Box({52.5,-14,281.2},{2.0,4.4,5.2},steel);
+    b.Box({51.0,-14,277.5},{3.0,5.0,7.2},0x1b1e20);
+    for(int g=-1;g<=1;g++) b.Box({49.4,-14,278.7+g*1.1},{0.4,3.4,0.48},steel);
+    b.Box({51.0,-16.6,278.0},{1.6,0.7,3.0},0x8f2d22);
+    {
+        constexpr int coilSteps=22;
+        V prevCoil(52.4,-3.5,279.2);
+        for(int k=1;k<=coilSteps;k++){
+            const double t=static_cast<double>(k)/coilSteps;
+            const double cx=FMath::Lerp(52.4,51.0,t);
+            const double cy=FMath::Lerp(-3.5,-14.0,t);
+            const double cz=FMath::Lerp(279.2,273.8,t)-6.8*sin(PI*t);
+            const double spiral=t*7.0*2.0*PI;
+            const double amp=0.85*sin(PI*t);
+            V nextCoil(cx+cos(spiral)*amp,cy,cz+sin(spiral)*amp);
+            b.Round(prevCoil,nextCoil,0.36,rubber,6);
+            prevCoil=nextCoil;
+        }
+    }
+    // Road speed, engine revs, fuel, truck condition and air pressure. Needles rotate about local X.
+    auto legend=[&](V origin,FString text,float height){
+        auto* mark=NewObject<UTextRenderComponent>(this);
+        mark->SetupAttachment(RootComponent);
+        mark->SetRelativeLocationAndRotation(origin,FRotator(0,180,0));
+        mark->SetText(FText::FromString(text));mark->SetWorldSize(height);
+        mark->SetHorizontalAlignment(EHTA_Center);mark->SetVerticalAlignment(EVRTA_TextCenter);
+        mark->SetTextRenderColor(FColor(255,234,189));mark->SetCastShadow(false);
+        mark->RegisterComponent();
+    };
     for(double y:{-83.,-68.,-48.,-31.,-18.}){
         double r=(y==-68||y==-48)?9.:5.1;
         b.Round({42,y,212},{39,y,212},r,steel,32);
@@ -124,18 +172,10 @@ void AHaulDriver::MakeRig()
             double ang=FMath::DegreesToRadians(j*12.4-124.);
             V v(0,sin(ang),cos(ang));
             V o(37.7,y,212);
-            l.Beam(o+v*(r*(j%4==0?.57:.73)),o+v*r*.85,.24,.24,0xffe6bc);
+            const uint32 tickCol=(r<=6 && j<=4)?0xe84a27:0xffe6bc;
+            l.Beam(o+v*(r*(j%4==0?.57:.73)),o+v*r*.85,.24,.24,tickCol);
         }
         if(r>6){
-            auto legend=[&](V origin,FString text,float height){
-                auto* mark=NewObject<UTextRenderComponent>(this);
-                mark->SetupAttachment(RootComponent);
-                mark->SetRelativeLocationAndRotation(origin,FRotator(0,180,0));
-                mark->SetText(FText::FromString(text));mark->SetWorldSize(height);
-                mark->SetHorizontalAlignment(EHTA_Center);mark->SetVerticalAlignment(EVRTA_TextCenter);
-                mark->SetTextRenderColor(FColor(255,234,189));mark->SetCastShadow(false);
-                mark->RegisterComponent();
-            };
             legend(V(37.36,y,208.8),y==-68?TEXT("MPH"):TEXT("RPM"),1.48f);
             for(int j=0;j<5;j++){
                 double a=FMath::DegreesToRadians(-124.+j*(y==-68?61.:50.));
@@ -146,8 +186,20 @@ void AHaulDriver::MakeRig()
             auto* part=needle.Finish(this,RootComponent,TEXT("/Game/Haul/M_Lamp.M_Lamp"),false);
             part->SetRelativeLocation({37,y,212});
             if(y==-68)SpeedNeedle=part;else RevNeedle=part;
-        }else l.Beam({37.,y,212.},{37.,y+2,215.},.42,.42,0xf69545);
-        b.Round({37,y,212},{36.5,y,212},1,steel);
+        }else{
+            b.Box({39.8,y,204.9},{0.4,7.6,2.3},0x14181a);
+            const TCHAR* gaugeLabel=(y==-83.)?TEXT("FUEL"):((y==-31.)?TEXT("COND"):TEXT("AIR"));
+            legend(V(39.42,y,204.9),gaugeLabel,1.38f);
+            FBatch needle;
+            needle.Box({0,0,1.65},{.28,.38,4.3},0xff7335);
+            auto* part=needle.Finish(this,RootComponent,TEXT("/Game/Haul/M_Lamp.M_Lamp"),false);
+            part->SetRelativeLocation({37,y,212});
+            part->SetRelativeRotation(FRotator(0,0,100));
+            if(y==-83.) FuelNeedle=part;
+            else if(y==-31.) TempNeedle=part;
+            else AirNeedle=part;
+        }
+        b.Round({37,y,212},{36.5,y,212},r>6?1.0:0.72,steel);
     }
     b.Round({46,-54,185},{12,-54,194},4,black,20);
     FBatch wheel;

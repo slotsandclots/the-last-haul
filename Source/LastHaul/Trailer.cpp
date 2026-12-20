@@ -1,6 +1,7 @@
 #include "HaulDriver.h"
 #include "HaulMesh.h"
 #include "Engine/World.h"
+#include "Components/PointLightComponent.h"
 #include "Components/TextRenderComponent.h"
 
 using namespace Haul;
@@ -38,10 +39,17 @@ void AHaulDriver::MakeTrailer()
     b.Round({0, 0, 121.5}, {0, 0, 114.5}, 3.8, steel, 16);
     b.Round({0, 0, 114.5}, {0, 0, 111.5}, 5.2, frame, 16);
 
-    // Roof panel and interior roof bows.
+    // Roof panel, interior roof bows, and warm amber ceiling dome lamp fixtures.
     b.Box({-621.5, 0, 404.}, {1459, 251, 8}, roofCol);
     for (double x = -1280.; x <= 40.; x += 110.)
         b.Box({x, 0, 398.5}, {6, 243, 3}, alum);
+    for (double dx : {-1140., -700.})
+    {
+        b.Box({dx, 0., 397.8}, {32, 16, 2.2}, alum);
+        l.Box({dx, 0., 396.4}, {26, 12, 1.2}, 0xffd584);
+    }
+    // Rear steel dock threshold scuff plate inside the doorway.
+    b.Box({-1341., 0., 132.35}, {14, 242, 0.7}, steel);
 
     // Side walls (hollow exterior skin + interior plywood & scuff liner + vertical panel ribs + DOT tape).
     for (int side : {-1, 1})
@@ -166,6 +174,19 @@ void AHaulDriver::MakeTrailer()
 
     b.Finish(Trailer, TrailerRoot);
     l.Finish(Trailer, TrailerRoot, TEXT("/Game/Haul/M_Lamp.M_Lamp"), false);
+
+    // Warm amber interior cargo-bay dome light (illuminates crates clearly when rear doors open).
+    auto* domeLight = NewObject<UPointLightComponent>(Trailer);
+    domeLight->SetupAttachment(TrailerRoot);
+    domeLight->SetRelativeLocation(V(-1160., 0., 384.));
+    domeLight->SetMobility(EComponentMobility::Movable);
+    domeLight->SetIntensityUnits(ELightUnits::Candelas);
+    domeLight->SetLightColor(FLinearColor(1.0f, 0.78f, 0.42f));
+    domeLight->SetAttenuationRadius(680.f);
+    domeLight->SetSourceRadius(18.f);
+    domeLight->SetCastShadows(false);
+    domeLight->SetIntensity(0.f);
+    domeLight->RegisterComponent();
 
     // Stenciled fleet lettering on both trailer sides and front nose.
     auto stencil = [&](V origin, double yaw, float size, FString text, FColor col)
@@ -367,4 +388,6 @@ void AHaulDriver::UpdateTrailerVisuals(double dt)
     const double doorDeg = openFrac * 115.;
     if (TrailerDoorL) TrailerDoorL->SetRelativeRotation(FRotator(0., doorDeg, 0.));
     if (TrailerDoorR) TrailerDoorR->SetRelativeRotation(FRotator(0., -doorDeg, 0.));
+    if (auto* domeLight = Trailer->FindComponentByClass<UPointLightComponent>())
+        domeLight->SetIntensity(static_cast<float>(openFrac * 48.0));
 }

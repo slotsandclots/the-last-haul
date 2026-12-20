@@ -4,6 +4,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/HUD.h"
 #include "HaulMesh.h"
+#include "HaulCareer.h"
 #include "HaulDriver.generated.h"
 
 class UCameraComponent;
@@ -42,6 +43,9 @@ private:
     void MakeRange();
     void MakeRig();
     void MakeTrailer();
+    void MakeTraffic();
+    void UpdateTraffic(double dt);
+    bool CheckTrafficOverlap(const FVector& Point, double RadiusCm) const;
     void ResetRig();
     void Advance(double dt,double gas,double brake,double turn);
     void UpdateView(double dt);
@@ -49,10 +53,18 @@ private:
     void UpdateSound(double gas,double brake);
     void ToggleLoad();
     void ToggleHitch();
+    void HandleContextAction();
+    void HandleRecovery();
+    void UpdateRouteGuide();
+    void SaveCareerCheckpoint();
+    void RestoreToCheckpoint(bool bStraightenTrailer);
+    double CurrentMassKg() const;
+    FVector GetTrailerCenter() const;
     void TestDrive();
     void TestKeys(APlayerController* pc);
     bool TestLoadComparison();
     bool TestCircuit(bool loaded=false);
+    bool TestCareerAndUpkeep();
     void Message(FString text);
     UPROPERTY() TObjectPtr<UCameraComponent> Camera;
     UPROPERTY() TObjectPtr<USceneCaptureComponent2D> SideView;
@@ -62,6 +74,9 @@ private:
     UPROPERTY() TObjectPtr<USceneComponent> Steering;
     UPROPERTY() TObjectPtr<USceneComponent> SpeedNeedle;
     UPROPERTY() TObjectPtr<USceneComponent> RevNeedle;
+    UPROPERTY() TObjectPtr<USceneComponent> FuelNeedle;
+    UPROPERTY() TObjectPtr<USceneComponent> TempNeedle;
+    UPROPERTY() TObjectPtr<USceneComponent> AirNeedle;
     UPROPERTY() TArray<TObjectPtr<USceneComponent>> Wheels;
     UPROPERTY() TObjectPtr<AActor> Range;
     UPROPERTY() TObjectPtr<AActor> Trailer;
@@ -71,7 +86,22 @@ private:
     UPROPERTY() TObjectPtr<USceneComponent> TrailerDoorR;
     UPROPERTY() TObjectPtr<USceneComponent> TrailerLandingGear;
     UPROPERTY() TArray<TObjectPtr<USceneComponent>> TrailerWheels;
+    UPROPERTY() TArray<TObjectPtr<AActor>> TrafficActors;
+    TArray<double> TrafficS;
+    TArray<double> TrafficSpeed;
     TArray<FBox2D> Obstacles;
+    Haul::FCareerState Career;
+    bool ShowBoard = false;
+    int32 BoardTab = 0;
+    int32 SelectedOffer = 0;
+    FString RouteGuideText;
+    double RouteRemainingMi = 0;
+    FString BayPrompt;
+    double AirPressure = 1.0;
+    bool FuelEmpty = false;
+    FString SavePath;
+    bool bSuspendUpkeep = false;
+    bool bBridgeCheckpointSaved = false;
     FVector Rear;
     double Heading=0,Speed=0,Steer=0,Rpm=625,WheelAngle=0,Distance=0,BodyPitch=0,BodyRoll=0;
     double Remainder=0,ShiftTime=0,Pan=0,Tilt=0,Shake=0,NoticeTime=0,MirrorTime=0;

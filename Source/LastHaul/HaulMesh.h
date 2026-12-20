@@ -106,6 +106,22 @@ inline bool InRivertonYard(V p)
 {
     return p.X>56000 && p.X<67000 && p.Y<=-2*Radius && p.Y>-2*Radius-5400;
 }
+inline bool InMillhavenLoadBay(V p)
+{
+    return p.X >= 2450 && p.X <= 5250 && p.Y >= 3650 && p.Y <= 4650;
+}
+inline bool InMillhavenServiceBay(V p)
+{
+    return p.X >= -2400 && p.X <= 0 && p.Y >= 3750 && p.Y <= 4950;
+}
+inline bool InRivertonPullBay(V p)
+{
+    return p.X >= 61200 && p.X <= 65600 && p.Y >= -19150 && p.Y <= -18050;
+}
+inline bool InRivertonReverseBay(V p)
+{
+    return p.X >= 57800 && p.X <= 59200 && p.Y >= -19450 && p.Y <= -17050;
+}
 inline bool OnGravelApron(V p)
 {
     return p.X>56000 && p.X<67000 && p.Y<-2*Radius-435 && p.Y>-2*Radius-1550;

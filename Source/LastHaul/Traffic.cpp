@@ -1,0 +1,399 @@
+#include "HaulDriver.h"
+#include "HaulMesh.h"
+#include "Engine/World.h"
+
+using namespace Haul;
+
+namespace
+{
+constexpr double InnerRadius = Haul::Radius - 204.0;
+constexpr double StraightLen = Haul::Last - Haul::First;
+constexpr double InnerCircuitLen = 2.0 * StraightLen + 2.0 * PI * InnerRadius;
+constexpr double CruiseSpeeds[3] = {12.4, 13.4, 11.4}; // 11-14 m/s (~25-31 mph)
+
+double WrapS(double s)
+{
+    double wrapped = fmod(s, InnerCircuitLen);
+    if (wrapped < 0.0) wrapped += InnerCircuitLen;
+    return wrapped;
+}
+
+// Evaluates position (XY) and unit forward direction along the opposing inner lane.
+// North straight runs westbound (-X at Y=-204), west bend curves south, south straight
+// runs eastbound (+X at Y=-13796 across the river bridge), east bend returns north.
+void SampleInnerLane(double s, FVector& OutPos, FVector& OutFwd)
+{
+    const double u = WrapS(s);
+    const double arcLen = PI * InnerRadius;
+    if (u < StraightLen)
+    {
+        OutPos = V(Haul::Last - u, -Haul::Radius + InnerRadius, 0.0);
+        OutFwd = V(-1.0, 0.0, 0.0);
+    }
+    else if (u < StraightLen + arcLen)
+    {
+        const double a = (u - StraightLen) / InnerRadius;
+        OutPos = V(Haul::First - sin(a) * InnerRadius, -Haul::Radius + cos(a) * InnerRadius, 0.0);
+        OutFwd = V(-cos(a), -sin(a), 0.0);
+    }
+    else if (u < 2.0 * StraightLen + arcLen)
+    {
+        const double d = u - (StraightLen + arcLen);
+        OutPos = V(Haul::First + d, -Haul::Radius - InnerRadius, 0.0);
+        OutFwd = V(1.0, 0.0, 0.0);
+    }
+    else
+    {
+        const double a = (u - (2.0 * StraightLen + arcLen)) / InnerRadius;
+        OutPos = V(Haul::Last + sin(a) * InnerRadius, -Haul::Radius - cos(a) * InnerRadius, 0.0);
+        OutFwd = V(cos(a), sin(a), 0.0);
+    }
+}
+
+void AddWheel(FBatch& b, double x, double ySide, double radius, double width, uint32 rimCol, bool dual = false)
+{
+    constexpr uint32 rubber = 0x15181a, tread = 0x222528, hub = 0x2b3033;
+    const double sign = ySide < 0.0 ? -1.0 : 1.0;
+    const int count = dual ? 2 : 1;
+    for (int k = 0; k < count; k++)
+    {
+        const double cy = ySide - sign * k * (width + 3.0);
+        b.Round({x, cy - width * 0.5, radius}, {x, cy + width * 0.5, radius}, radius, rubber, 22);
+        b.Round({x, cy - width * 0.38, radius}, {x, cy + width * 0.38, radius}, radius + 0.35, tread, 22);
+    }
+    const double outFace = ySide + sign * (width * 0.5 + 0.4);
+    b.Round({x, ySide + sign * width * 0.45, radius}, {x, outFace + sign * 1.4, radius}, radius * 0.56, rimCol, 18);
+    b.Round({x, outFace + sign * 1.4, radius}, {x, outFace + sign * 2.4, radius}, radius * 0.24, hub, 14);
+}
+
+// 1. Forest-green weathered 1990s New England pickup truck with toolbox & stacked timber in bed.
+void BuildPickup(FBatch& b, FBatch& l)
+{
+    constexpr uint32 paint = 0x2d4a36, rocker = 0x3b352c, chrome = 0xa7b0b2;
+    constexpr uint32 glass = 0x24333b, dark = 0x1e2225, bedDark = 0x25282a;
+    constexpr uint32 timberA = 0xa8814d, timberB = 0x8f6b3e, strap = 0x202326;
+    constexpr uint32 headLamp = 0xfff0c8, amber = 0xff9b28, tailRed = 0xdc281c;
+
+    // Frame, rocker trim, front & rear chrome bumpers.
+    b.Box({0, 0, 56}, {460, 140, 22}, dark);
+    b.Box({0, 0, 74}, {496, 192, 22}, rocker);
+    b.Box({255, 0, 66}, {18, 198, 22}, chrome);
+    b.Box({-256, 0, 68}, {18, 196, 22}, chrome);
+    b.Box({-256, 0, 68}, {20, 68, 10}, dark); // rear bumper step recess
+
+    // Square-body hood, grille, and front fenders.
+    b.Box({168, 0, 104}, {162, 192, 42}, paint);
+    b.Box({250, 0, 104}, {6, 150, 32}, chrome);
+    b.Box({252, 0, 104}, {5, 136, 24}, dark);
+    for (int bar = -1; bar <= 1; bar++)
+        b.Box({254, 0, 104 + bar * 7.0}, {3, 134, 2.5}, chrome);
+
+    // Regular cab with sloped windshield, glass, roof, and side mirrors.
+    b.Box({34, 0, 104}, {114, 192, 42}, paint);
+    b.Box({28, 0, 151}, {108, 178, 54}, paint);
+    b.Box({24, 0, 178}, {102, 172, 6}, paint);
+    b.Box({82, 0, 151}, {10, 160, 44}, glass, FRotator(18, 0, 0));
+    b.Box({-25, 0, 151}, {4, 154, 38}, glass);
+    for (int side : {-1, 1})
+    {
+        b.Box({34, side * 90.0, 150}, {84, 4, 40}, glass);
+        b.Box({76, side * 104.0, 134}, {6, 16, 20}, chrome);
+        b.Round({76, side * 94.0, 134}, {76, side * 102.0, 134}, 1.8, dark, 8);
+        // Subtle body trim molding.
+        b.Box({10, side * 97.0, 96}, {468, 2.5, 4.5}, chrome);
+    }
+
+    // Open pickup bed walls, floor, tailgate, diamond-plate toolbox & pine timber load.
+    b.Box({-136, 0, 84}, {228, 174, 8}, bedDark);
+    b.Box({-246, 0, 104}, {10, 190, 42}, paint);
+    for (int side : {-1, 1})
+        b.Box({-136, side * 90.0, 104}, {228, 12, 42}, paint);
+    // Cross-bed aluminum contractor toolbox behind cab.
+    b.Box({-48, 0, 122}, {44, 180, 34}, chrome);
+    b.Box({-48, 0, 140}, {46, 184, 5}, 0xbac2c4);
+    // Stacked timber boards resting in bed.
+    b.Box({-152, -32, 102}, {176, 36, 24}, timberA);
+    b.Box({-156, 14, 104}, {182, 34, 28}, timberB);
+    b.Box({-148, -10, 124}, {168, 42, 18}, timberA, FRotator(2.5, 0, 0));
+    for (double sx : {-196., -108.})
+        b.Box({sx, -10, 114}, {4, 106, 40}, strap);
+
+    // Wheels (radius 37 cm).
+    for (double wx : {160., -155.})
+        for (int side : {-1, 1})
+            AddWheel(b, wx, side * 88.0, 37.0, 24.0, 0x838b8e, false);
+
+    // Warm headlights, amber corners, and red taillights.
+    for (int side : {-1, 1})
+    {
+        l.Box({254, side * 74.0, 106}, {4, 26, 15}, headLamp);
+        l.Box({253, side * 89.0, 104}, {4, 8, 15}, amber);
+        l.Box({-252, side * 85.0, 106}, {4, 13, 28}, tailRed);
+    }
+    l.Box({-28, 0, 176}, {3, 26, 5}, tailRed);
+}
+
+// 2. Faded slate-blue American 1990s station wagon with woodgrain molding & roof rack.
+void BuildWagon(FBatch& b, FBatch& l)
+{
+    constexpr uint32 paint = 0x4c6273, woodTrim = 0x7a5134, trimChrome = 0xa2abad;
+    constexpr uint32 bumper = 0x262a2d, glass = 0x24323b, dark = 0x1c2023;
+    constexpr uint32 headLamp = 0xfff0c8, amber = 0xff9b28, tailRed = 0xdc281c;
+
+    // Lower body, bumpers, and front hood/grille.
+    b.Box({0, 0, 62}, {468, 180, 42}, paint);
+    b.Box({241, 0, 52}, {16, 184, 20}, bumper);
+    b.Box({-241, 0, 54}, {16, 184, 20}, bumper);
+    b.Box({158, 0, 88}, {152, 178, 22}, paint, FRotator(-3.0, 0, 0));
+    b.Box({236, 0, 80}, {6, 114, 18}, dark);
+    b.Box({238, 0, 80}, {4, 110, 3}, trimChrome);
+
+    // Long wagon greenhouse, raked windshield, side & rear windows, and roof luggage rack.
+    b.Box({-60, 0, 121}, {284, 160, 46}, paint);
+    b.Box({-64, 0, 145}, {272, 154, 6}, paint);
+    b.Box({84, 0, 120}, {10, 148, 42}, glass, FRotator(28, 0, 0));
+    b.Box({-204, 0, 120}, {8, 146, 38}, glass, FRotator(-16, 0, 0));
+    for (int side : {-1, 1})
+    {
+        // Woodgrain body trim band & side mirror.
+        b.Box({-4, side * 91.2, 68}, {420, 2.2, 16}, woodTrim);
+        b.Box({-4, side * 91.8, 77}, {422, 2.4, 2.2}, trimChrome);
+        b.Box({56, side * 98.0, 108}, {10, 14, 10}, bumper);
+        // Side glass panes (front door, rear door, cargo quarter).
+        b.Box({24, side * 80.6, 121}, {78, 3.0, 34}, glass);
+        b.Box({-62, side * 80.6, 121}, {74, 3.0, 34}, glass);
+        b.Box({-148, side * 80.6, 121}, {78, 3.0, 34}, glass);
+        // Roof rack rails.
+        b.Round({-180, side * 56.0, 152}, {44, side * 56.0, 152}, 2.0, dark, 8);
+        for (double rx : {-172., -68., 36.})
+            b.Box({rx, side * 56.0, 149}, {8, 4, 7}, dark);
+    }
+    for (double rx : {-145., -20.})
+        b.Box({rx, 0, 152.5}, {5, 112, 2.5}, dark);
+
+    // Wheels (radius 32 cm).
+    for (double wx : {145., -142.})
+        for (int side : {-1, 1})
+            AddWheel(b, wx, side * 84.0, 32.0, 22.0, 0x8f969a, false);
+
+    // Headlights & wide rear wagon taillights.
+    for (int side : {-1, 1})
+    {
+        l.Box({236, side * 66.0, 81}, {4, 26, 13}, headLamp);
+        l.Box({235, side * 83.0, 81}, {4, 8, 13}, amber);
+        l.Box({-236, side * 72.0, 82}, {4, 32, 15}, tailRed);
+    }
+    l.Box({-237, 0, 72}, {3, 18, 4}, headLamp);
+}
+
+// 3. Cream-and-rust regional local delivery box truck.
+void BuildBoxTruck(FBatch& b, FBatch& l)
+{
+    constexpr uint32 cream = 0xe4dcc8, rust = 0x8b3e28, alum = 0xa4acb0;
+    constexpr uint32 frame = 0x222629, glass = 0x25333c, rubber = 0x15181a;
+    constexpr uint32 headLamp = 0xfff0c8, amber = 0xff9b28, tailRed = 0xdc281c;
+
+    // Steel ladder frame, bumpers, step, and rear mudflaps.
+    for (int side : {-1, 1})
+    {
+        b.Box({-20, side * 42.0, 68}, {610, 10, 22}, frame);
+        b.Box({-242, side * 88.0, 48}, {4, 48, 62}, rubber);
+    }
+    b.Box({322, 0, 66}, {16, 206, 26}, alum);
+    b.Box({-322, 0, 74}, {14, 218, 18}, frame);
+    b.Box({-325, 0, 56}, {10, 180, 10}, alum);
+
+    // Short-nose delivery cab (cream upper, rust lower band).
+    b.Box({210, 0, 118}, {182, 194, 58}, rust);
+    b.Box({268, 0, 146}, {88, 174, 36}, cream, FRotator(-7.0, 0, 0));
+    b.Box({174, 0, 186}, {108, 190, 78}, cream);
+    b.Box({174, 0, 226}, {102, 184, 8}, cream);
+    b.Box({312, 0, 128}, {6, 134, 44}, alum);
+    b.Box({314, 0, 128}, {4, 120, 34}, frame);
+    for (int bar = -2; bar <= 2; bar++)
+        b.Box({316, 0, 128 + bar * 7.0}, {3, 118, 2.4}, alum);
+    b.Box({228, 0, 188}, {8, 172, 52}, glass, FRotator(14, 0, 0));
+    for (int side : {-1, 1})
+    {
+        b.Box({176, side * 96.0, 188}, {72, 4, 46}, glass);
+        b.Box({218, side * 116.0, 178}, {6, 16, 36}, frame);
+        b.Round({216, side * 96.0, 194}, {216, side * 116.0, 194}, 1.8, alum, 8);
+        b.Round({216, side * 96.0, 162}, {216, side * 116.0, 162}, 1.8, alum, 8);
+    }
+
+    // Aluminum-framed regional delivery cargo box (X=-318..+110, Y=-112..+112, Z=96..292).
+    b.Box({-104, 0, 194}, {428, 224, 196}, cream);
+    b.Box({-104, 0, 294}, {430, 226, 8}, alum);
+    b.Box({-104, 0, 96}, {432, 226, 12}, frame);
+    b.Box({-320, 0, 194}, {4, 206, 178}, 0xd4ccb8); // rear roll-up door
+    for (int slat = 0; slat < 8; slat++)
+        b.Box({-322.5, 0, 114 + slat * 22.0}, {1.5, 202, 1.8}, 0x8f8a7d);
+    b.Box({-323.5, 0, 110}, {3, 28, 6}, frame);
+    for (int side : {-1, 1})
+    {
+        // Rust regional stripe + vertical box ribs.
+        b.Box({-104, side * 112.8, 134}, {424, 1.6, 26}, rust);
+        b.Box({-104, side * 112.8, 256}, {424, 1.6, 8}, rust);
+        for (double rx = -290.; rx <= 80.; rx += 62.)
+            b.Box({rx, side * 113.0, 194}, {4, 1.8, 190}, alum);
+    }
+
+    // Heavy commercial tires (radius 41 cm, dual rear).
+    for (int side : {-1, 1})
+    {
+        AddWheel(b, 215.0, side * 94.0, 41.0, 24.0, 0x90989c, false);
+        AddWheel(b, -175.0, side * 96.0, 41.0, 22.0, 0x90989c, true);
+    }
+
+    // Headlights, amber box/cab clearance lamps, and rear red brake/clearance lamps.
+    for (int side : {-1, 1})
+    {
+        l.Box({315, side * 78.0, 112}, {4, 24, 16}, headLamp);
+        l.Box({314, side * 92.0, 112}, {4, 8, 14}, amber);
+        l.Box({112, side * 102.0, 286}, {4, 12, 6}, amber);
+        l.Box({-321, side * 98.0, 286}, {4, 12, 6}, tailRed);
+        l.Round({-321, side * 86.0, 96}, {-324, side * 86.0, 96}, 6.0, tailRed, 12);
+        l.Round({-321, side * 68.0, 96}, {-324, side * 68.0, 96}, 6.0, tailRed, 12);
+    }
+    for (double cy : {-24., 0., 24.})
+    {
+        l.Box({112, cy, 286}, {4, 9, 5}, amber);
+        l.Box({-321, cy, 286}, {4, 9, 5}, tailRed);
+    }
+}
+} // namespace
+
+void AHaulDriver::MakeTraffic()
+{
+    for (auto& actor : TrafficActors)
+    {
+        if (IsValid(actor)) actor->Destroy();
+    }
+    TrafficActors.Empty();
+    TrafficS.Empty();
+    TrafficSpeed.Empty();
+
+    UWorld* world = GetWorld();
+    if (!world) return;
+
+    // Start the pickup ~72 m ahead of the player on the north straight (opposing lane),
+    // with the station wagon and box truck evenly spaced around the 2.27 km inner circuit.
+    const double startS = Haul::Last - 7200.0;
+    for (int i = 0; i < 3; i++)
+    {
+        AActor* car = world->SpawnActor<AActor>();
+        if (!car) continue;
+        auto* root = NewObject<USceneComponent>(car);
+        car->SetRootComponent(root);
+        root->RegisterComponent();
+
+        FBatch body, lamps;
+        if (i == 0) BuildPickup(body, lamps);
+        else if (i == 1) BuildWagon(body, lamps);
+        else BuildBoxTruck(body, lamps);
+
+        body.Finish(car, root);
+        lamps.Finish(car, root, TEXT("/Game/Haul/M_Lamp.M_Lamp"), false);
+
+        TrafficActors.Add(car);
+        TrafficS.Add(WrapS(startS + i * (InnerCircuitLen / 3.0)));
+        TrafficSpeed.Add(CruiseSpeeds[i]);
+    }
+
+    UpdateTraffic(0.0);
+}
+
+void AHaulDriver::UpdateTraffic(double dt)
+{
+    const int32 count = TrafficActors.Num();
+    if (count == 0 || TrafficS.Num() != count || TrafficSpeed.Num() != count) return;
+
+    // Gather player rig sample points so oncoming traffic politely yields if the player
+    // crosses into the opposing lane within 22 m ahead of a vehicle.
+    TArray<FVector2D, TInlineAllocator<8>> playerPoints;
+    const FVector tractorFwd(cos(Heading), sin(Heading), 0.0);
+    for (double offset : {-100.0, 120.0, 340.0, 560.0})
+    {
+        const FVector p = Rear + tractorFwd * offset;
+        playerPoints.Emplace(p.X, p.Y);
+    }
+    if (TrailerAttached)
+    {
+        const FVector trailerFwd(cos(TrailerHeading), sin(TrailerHeading), 0.0);
+        for (double offset : {250.0, 620.0, 990.0, 1340.0})
+        {
+            const FVector p = TrailerPos - trailerFwd * offset;
+            playerPoints.Emplace(p.X, p.Y);
+        }
+    }
+
+    for (int32 i = 0; i < count; i++)
+    {
+        AActor* car = TrafficActors[i];
+        if (!IsValid(car)) continue;
+
+        FVector pos, fwd;
+        SampleInnerLane(TrafficS[i], pos, fwd);
+
+        if (dt > 0.0)
+        {
+            const double cruise = CruiseSpeeds[i % 3];
+            double targetSpeed = cruise;
+
+            // Keep safe headway behind any slower traffic vehicle ahead in the same lane.
+            for (int32 j = 0; j < count; j++)
+            {
+                if (i == j) continue;
+                const double gap = WrapS(TrafficS[j] - TrafficS[i]);
+                if (gap < 3600.0)
+                {
+                    const double scale = FMath::Clamp((gap - 1200.0) / 2400.0, 0.0, 1.0);
+                    targetSpeed = FMath::Min(targetSpeed, FMath::Min(TrafficSpeed[j], cruise * scale));
+                }
+            }
+
+            // Politely slow/stop if the player crosses into the opposing lane within 22 m ahead.
+            const FVector2D carPos(pos.X, pos.Y);
+            const FVector2D carFwd(fwd.X, fwd.Y);
+            const FVector2D carRight(-fwd.Y, fwd.X);
+            for (const FVector2D& p : playerPoints)
+            {
+                const FVector2D rel = p - carPos;
+                const double ahead = FVector2D::DotProduct(rel, carFwd);
+                const double lateral = fabs(FVector2D::DotProduct(rel, carRight));
+                if (lateral < 255.0 && ahead > -250.0 && ahead < 2200.0)
+                {
+                    const double yieldScale = FMath::Clamp((ahead - 750.0) / 1450.0, 0.0, 1.0);
+                    targetSpeed = FMath::Min(targetSpeed, cruise * yieldScale);
+                }
+            }
+
+            const double rate = targetSpeed < TrafficSpeed[i] ? 9.0 : 3.5;
+            TrafficSpeed[i] = FMath::FInterpConstantTo(TrafficSpeed[i], targetSpeed, dt, rate);
+            TrafficS[i] = WrapS(TrafficS[i] + TrafficSpeed[i] * 100.0 * dt);
+            SampleInnerLane(TrafficS[i], pos, fwd);
+        }
+
+        const double z = Haul::Elevation(pos.X);
+        const double zFront = Haul::Elevation(pos.X + fwd.X * 160.0);
+        const double zBack = Haul::Elevation(pos.X - fwd.X * 160.0);
+        const double pitchDeg = FMath::RadiansToDegrees(atan2(zFront - zBack, 320.0));
+        const double yawDeg = FMath::RadiansToDegrees(atan2(fwd.Y, fwd.X));
+        car->SetActorLocationAndRotation(V(pos.X, pos.Y, z), FRotator(pitchDeg, yawDeg, 0.0));
+    }
+}
+
+bool AHaulDriver::CheckTrafficOverlap(const FVector& Point, double RadiusCm) const
+{
+    const double limit = RadiusCm + 115.0;
+    const double limitSq = limit * limit;
+    for (const TObjectPtr<AActor>& car : TrafficActors)
+    {
+        if (!IsValid(car)) continue;
+        const FVector loc = car->GetActorLocation();
+        const double dx = Point.X - loc.X;
+        const double dy = Point.Y - loc.Y;
+        if (dx * dx + dy * dy < limitSq) return true;
+    }
+    return false;
+}
