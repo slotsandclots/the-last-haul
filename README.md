@@ -1,8 +1,17 @@
 # The Last Haul
 
-**Milestones 4 & 5 | Regional Corridor, Industry Chains, Weather, Time & Encounters (Millhaven – Riverton – Pine Creek) | Windows | Unreal Engine 5.9**
+**Milestone 6 | Flatbed Lumber, Cab Radio, Kettle Brook Overlook, Cab Paint & Options (Millhaven – Riverton – Pine Creek) | Windows | Unreal Engine 5.9**
 
 Double-click **Play The Last Haul** in this folder. The same game is in **Builds / Windows / LastHaul.exe**. Leave that file together with its neighboring folders. The game opens in the cab of your worn conventional tractor, idling in Drive with a 48-ft enclosed dry van hitched behind you (or restores your last saved checkpoint automatically). Press **Esc** to see the controls or pause the drive; press **Q** while paused to quit.
+
+## New in Milestone 6
+
+- **Flatbed lumber hauls:** Contract `[4]` Bundled Cedar Lumber is now marked `[FLATBED SUPPLIED]`. Press **E** in the Pine Creek bay and the yard swaps your van for their flatbed, loaded with strapped cedar bundles (`63,450 lb` gross, legal on `VT 14`). Deliver at Millhaven and your van is back on the fifth wheel.
+- **Cab radio (`O`):** Step through `WNCR 1240 AM` (fiddle tunes), `WVLY 98.3` (mellow classics), the `NOAA` weather band (its forecast matches the weather outside) and off.
+- **Kettle Brook Overlook:** A signed, optional gravel pull-through at the top of the hill on `US 2`. Slow below 5 mph on the pad to record it as found. It pays nothing and is never required.
+- **Cab paint:** Under Dale's canopy, open the Garage tab and press **6** to repaint the cab (`$75`, five schemes).
+- **Options tab:** On the `J` board, **Tab** now reaches a third tab: **1** steering feel (Gentle / Standard / Quick), **2** mph or km/h, **3** radio volume. These never change pay or contracts.
+- **Polish:** Softer headlight beams and a darker, greyer rain.
 
 ## Regional corridor & two-route hauling
 
@@ -47,8 +56,9 @@ Milestones 4 and 5 expand the Millhaven–Riverton corridor into a three-facilit
 | Change direction when stopped | V | B |
 | Parking brake | Space | A |
 | Freight Board / Garage (stopped) | J | View / Back |
-| Switch Freight / Garage tab | Tab (while board is open) | |
-| Select contract / service / upgrade | 1 – 4 (Freight) / 1 – 5 (Garage) | |
+| Switch Freight / Garage / Options tab | Tab (while board is open) | Shoulder buttons |
+| Select contract / service / option | 1 – 4 (Freight) / 1 – 6 (Garage) / 1 – 3 (Options) | |
+| Radio station (next / off) | O | |
 | Cancel active contract | X (on Freight Board tab) | |
 | Load, unload, service, or assist | E (stopped inside bay or pull-off) | |
 | Roadside recovery (tow + diesel) | B | |
@@ -71,4 +81,6 @@ Milestones 4 and 5 expand the Millhaven–Riverton corridor into a three-facilit
 
 Does choosing between the faster gravel/bridge `VT 14` Pine Ridge Cutoff (under `72,000 lb`) and the unlimited `US 2` Valley Highway for heavy `80,400 lb` mill valves make route selection feel genuinely trucking-first? Does delivering parts to Riverton and immediately grabbing a boosted return paper haul back to Millhaven—or detouring into Pine Creek Sawmill or stopping to help Hank Thibodeau at dusk with your headlights on—create a grounded New England freight loop without survival bloat or HUD clutter?
 
-This build completes the Milestones 4 & 5 playable prototype on the North Country corridor (`UE 5.9`). All tractor, trailer, facility, traffic, weather, and landscape geometry is original procedural prototype art and engine/road/rain audio is synthesized.
+For Milestone 6: does the flatbed haul feel like different work from the van, is the radio pleasant company at a sensible volume, and is the overlook worth pulling in for?
+
+This build completes Milestone 6 on the North Country corridor (`UE 5.9`). All tractor, trailer, facility, traffic, weather, and landscape geometry is original procedural prototype art and engine, road, rain and radio audio is synthesized.

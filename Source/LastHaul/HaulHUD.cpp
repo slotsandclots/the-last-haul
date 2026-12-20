@@ -107,6 +107,10 @@ void AHaulHUD::DrawHUD()
     const float rx = w - cardW - 22.f;
     const float ry = h - 115.f;
     const FString clockStr = FormatClock(d->Career.TimeOfDayHours);
+    const bool bKmh = d->Career.UseKmh;
+    const double distScale = bKmh ? 1.609344 : 1.0;
+    const TCHAR* distUnit = bKmh ? TEXT("KM") : TEXT("MI");
+    const bool bFlatbed = d->Career.CurrentTrailer == Haul::ETrailerType::Flatbed;
 
     if(d->ShowHUD){
         // 1. Top-Left Route Adviser & Regional Status Strip (stays cleanly above left side mirror)
@@ -138,7 +142,7 @@ void AHaulHUD::DrawHUD()
             ? d->RouteGuideText
             : TEXT("FREE DRIVE   /   J for Freight Board");
         const FString remStr = bOnJob
-            ? FString::Printf(TEXT("%.2f MI"), FMath::Max(0., d->RouteRemainingMi))
+            ? FString::Printf(TEXT("%.2f %s"), FMath::Max(0., d->RouteRemainingMi) * distScale, distUnit)
             : TEXT("");
 
         const float cashW = textW(cashStr, 1.04f);
@@ -193,22 +197,26 @@ void AHaulHUD::DrawHUD()
         // 2. Lower-Right Instrument Cluster
         rect(rx, ry, cardW, 93.f, ink);
         rect(rx, ry, 4.f, 93.f, gold);
-        txt(rx + 17.f, ry + 6.f, FString::Printf(TEXT("%02d"), FMath::RoundToInt32(fabs(d->Speed) * 2.23694)), 2.6f, cream);
+        const double speedMph = fabs(d->Speed) * 2.23694;
+        const FString speedStr = FString::Printf(TEXT("%02d"), FMath::RoundToInt32(bKmh ? speedMph * 1.609344 : speedMph));
+        txt(rx + 17.f, ry + 6.f, speedStr, 2.6f, cream);
+        // Unit label normally sits at rx + 92; it slides right only if a three-digit km/h reading needs the room
+        const float unitX = FMath::Max(rx + 92.f, rx + 17.f + textW(speedStr, 2.6f) + 8.f);
         if(d->HeadlightsOn){
             const FString lightTag = TEXT("LIGHTS");
             const float pillW = textW(lightTag, .66f) + 14.f;
-            rect(rx + 92.f, ry + 7.f, pillW, 17.f, FLinearColor(.12f, .08f, .02f, .92f));
-            rect(rx + 92.f, ry + 7.f, 2.f, 17.f, gold);
-            txt(rx + 99.f, ry + 8.f, lightTag, .66f, gold);
+            rect(unitX, ry + 7.f, pillW, 17.f, FLinearColor(.12f, .08f, .02f, .92f));
+            rect(unitX, ry + 7.f, 2.f, 17.f, gold);
+            txt(unitX + 7.f, ry + 8.f, lightTag, .66f, gold);
         }
-        txt(rx + 92.f, ry + 28.f, TEXT("MPH"), .95f, soft);
+        txt(unitX, ry + 28.f, bKmh ? TEXT("KM/H") : TEXT("MPH"), .95f, soft);
         const FString gear = d->Parked ? TEXT("PARK") : d->Reverse ? TEXT("R") : FString::Printf(TEXT("D%d"), d->Gear);
         txtRight(rx + cardW - 18.f, ry + (d->Parked ? 18.f : 10.f), gear, d->Parked ? 1.25f : 1.95f, gold);
         const float rpmBarW = cardW - 38.f;
         rect(rx + 19.f, ry + 59.f, rpmBarW, 3.f, Haul::Paint(0x4b5857));
         rect(rx + 19.f, ry + 59.f, static_cast<float>(FMath::Clamp(d->Rpm, 0., 2260.) / 2260.) * rpmBarW, 3.f, gold);
         txt(rx + 18.f, ry + 66.f, FString::Printf(TEXT("%4d RPM"), FMath::RoundToInt32(d->Rpm)), .91f, cream);
-        txtRight(rx + cardW - 18.f, ry + 66.f, FString::Printf(TEXT("%.2f MI"), d->Distance / 1609.344), .91f, soft);
+        txtRight(rx + cardW - 18.f, ry + 66.f, FString::Printf(TEXT("%.2f %s"), d->Distance / 1609.344 * distScale, distUnit), .91f, soft);
 
         // Fuel & Condition horizontal bar strip directly above main instrument card
         const float fy = ry - 50.f;
@@ -218,10 +226,10 @@ void AHaulHUD::DrawHUD()
         const bool bFuelOut = d->FuelEmpty || d->Career.FuelLiters <= 0.01;
         const bool bFuelLow = !bFuelOut && fuelFrac < 0.20;
         const FLinearColor fuelCol = bFuelOut ? alert : (bFuelLow ? gold : good);
-        const int32 rangeMi = FMath::Max(0, FMath::RoundToInt32(d->Career.EstimatedRangeMiles(d->CurrentGrossKg)));
+        const int32 rangeDist = FMath::Max(0, FMath::RoundToInt32(d->Career.EstimatedRangeMiles(d->CurrentGrossKg) * distScale));
         const FString fuelText = bFuelOut
             ? TEXT("EMPTY")
-            : FString::Printf(TEXT("%d%%  ~%d MI"), fuelPct, rangeMi);
+            : FString::Printf(TEXT("%d%%  ~%d %s"), fuelPct, rangeDist, distUnit);
 
         const double condFrac = FMath::Clamp(1.0 - d->Career.Wear, 0., 1.);
         const int32 condPct = FMath::RoundToInt32(condFrac * 100.0);
@@ -252,7 +260,11 @@ void AHaulHUD::DrawHUD()
 
         // Compact rig / load / gross weight strip above fuel/condition
         const float sy = fy - 36.f;
-        const FString rigLabel = !d->TrailerAttached ? TEXT("TRACTOR ONLY") : d->TrailerLoaded ? TEXT("LOADED VAN") : TEXT("EMPTY VAN");
+        const FString rigLabel = !d->TrailerAttached
+            ? TEXT("TRACTOR ONLY")
+            : bFlatbed
+                ? (d->TrailerLoaded ? TEXT("LOADED FLATBED") : TEXT("EMPTY FLATBED"))
+                : (d->TrailerLoaded ? TEXT("LOADED VAN") : TEXT("EMPTY VAN"));
         const FLinearColor rigCol = !d->TrailerAttached ? soft : d->TrailerLoaded ? gold : cream;
         const FString weightLabel = FormatPounds(d->CurrentGrossKg);
         rect(rx, sy, cardW, 30.f, ink);
@@ -281,6 +293,26 @@ void AHaulHUD::DrawHUD()
             rect(rx + cardW - tagW, tagY, tagW, 28.f, ink);
             rect(rx + cardW - tagW, tagY, 4.f, 28.f, gravelCol);
             txt(rx + cardW - tagW + 16.f, tagY + 5.f, isGravel ? TEXT("GRAVEL") : TEXT("DIRT"), .86f, gravelCol);
+            tagY -= 34.f;
+        }
+
+        // Cab radio tag: top of the lower-right stack, right edge flush with the cluster, hidden when the radio is off
+        if(d->Career.Radio != Haul::ERadioStation::Off){
+            const FString callSign = d->Career.Radio == Haul::ERadioStation::NorthCountryAM
+                ? TEXT("WNCR")
+                : (d->Career.Radio == Haul::ERadioStation::ValleyClassics ? TEXT("WVLY") : TEXT("NOAA"));
+            const FString nowPlaying = d->RadioNowPlaying().Left(40);
+            const float radioScale = .72f;
+            const float callW = textW(callSign, radioScale);
+            const float playW = nowPlaying.IsEmpty() ? 0.f : (12.f + textW(nowPlaying, radioScale));
+            const float radioW = 14.f + callW + playW + 12.f;
+            const float radioX = rx + cardW - radioW;
+            rect(radioX, tagY + 4.f, radioW, 24.f, ink);
+            rect(radioX, tagY + 4.f, 4.f, 24.f, soft);
+            txt(radioX + 14.f, tagY + 8.f, callSign, radioScale, gold);
+            if(!nowPlaying.IsEmpty()){
+                txt(radioX + 14.f + callW + 12.f, tagY + 8.f, nowPlaying, radioScale, soft);
+            }
         }
 
         // 3. Contextual Bay / Roadside Assist Prompt Banner (bottom-center, cleanly above lower-left notice bar)
@@ -387,20 +419,32 @@ void AHaulHUD::DrawHUD()
 
         // Tab Bar
         const float tabY = my + 74.f;
-        const float tabW = 414.f;
+        const float tabW = 272.f;
         const float tabH = 34.f;
-        const bool bTab0 = d->BoardTab == 0;
         const bool bTab1 = d->BoardTab == 1;
+        const bool bTab2 = d->BoardTab == 2;
+        const bool bTab0 = !bTab1 && !bTab2;
 
-        rect(mx + 28.f, tabY, tabW, tabH, bTab0 ? inkCard : FLinearColor(.008f, .014f, .016f, .70f));
-        rect(mx + 28.f, tabY + tabH - 3.f, tabW, 3.f, bTab0 ? gold : divider);
-        txtCenter(mx + 28.f + tabW * 0.5f, tabY + 7.f, TEXT("[TAB]   1. FREIGHT BOARD"), .90f, bTab0 ? gold : muted);
-
-        rect(mx + 458.f, tabY, tabW, tabH, bTab1 ? inkCard : FLinearColor(.008f, .014f, .016f, .70f));
-        rect(mx + 458.f, tabY + tabH - 3.f, tabW, 3.f, bTab1 ? gold : divider);
-        txtCenter(mx + 458.f + tabW * 0.5f, tabY + 7.f, TEXT("2. DIESEL & GARAGE"), .90f, bTab1 ? gold : muted);
+        const TCHAR* tabNames[3] = { TEXT("1. FREIGHT BOARD"), TEXT("2. DIESEL & GARAGE"), TEXT("3. OPTIONS") };
+        const bool tabActive[3] = { bTab0, bTab1, bTab2 };
+        for(int32 t = 0; t < 3; t++){
+            const float tabX = mx + 28.f + t * (tabW + 14.f);
+            rect(tabX, tabY, tabW, tabH, tabActive[t] ? inkCard : FLinearColor(.008f, .014f, .016f, .70f));
+            rect(tabX, tabY + tabH - 3.f, tabW, 3.f, tabActive[t] ? gold : divider);
+            txtCenter(tabX + tabW * 0.5f, tabY + 7.f, tabNames[t], .90f, tabActive[t] ? gold : muted);
+        }
 
         rect(mx + 28.f, my + 114.f, mw - 56.f, 1.f, divider);
+
+        auto drawBoardRow = [&](float rowY, float rowH, const FString& keyTag, const FString& title, const FString& desc, const FString& rightLabel, FLinearColor accentCol, FLinearColor rightCol){
+            const float pad = (rowH - 52.f) * 0.5f;
+            rect(mx + 28.f, rowY, mw - 56.f, rowH, inkCard);
+            rect(mx + 28.f, rowY, 4.f, rowH, accentCol);
+            txt(mx + 44.f, rowY + 14.f + pad, keyTag, .96f, accentCol);
+            txt(mx + 92.f, rowY + 7.f + pad, title, .92f, cream);
+            txt(mx + 92.f, rowY + 29.f + pad, desc, .76f, muted);
+            txtRight(mx + mw - 44.f, rowY + 14.f + pad, rightLabel, .92f, rightCol);
+        };
 
         if(bTab0){
             // Tab 0: Regional Industry Bar (Millhaven / Riverton Parts & Paper / Pine Creek)
@@ -458,9 +502,21 @@ void AHaulHUD::DrawHUD()
                         : FormatMoney(job.BasePay);
                     txtRight(mx + mw - 44.f, cy + 8.f, payLine, .96f, good);
 
+                    bool bFlatbedBadgeOnTitle = false;
+                    const FString flatbedBadge = TEXT("[FLATBED SUPPLIED]");
+                    if(job.TrailerType == Haul::ETrailerType::Flatbed){
+                        // Sits beside the cargo name so it never meets the right-hand badge or bonus note
+                        const float fbX = mx + 88.f + textW(job.CargoName, .96f) + 16.f;
+                        const float payLeft = mx + mw - 44.f - textW(payLine, .96f);
+                        if(fbX + textW(flatbedBadge, .78f) + 16.f <= payLeft){
+                            txt(fbX, cy + 11.f, flatbedBadge, .78f, gravelCol);
+                            bFlatbedBadgeOnTitle = true;
+                        }
+                    }
+
                     const FString origName = !job.Origin.IsEmpty() ? job.Origin : Haul::FCareerState::FacilityName(job.OriginId);
                     const FString destName = !job.Destination.IsEmpty() ? job.Destination : Haul::FCareerState::FacilityName(job.DestId);
-                    const FString routeLine = FString::Printf(TEXT("%s  ->  %s   (%.2f MI)"), *origName, *destName, job.DistanceMi);
+                    const FString routeLine = FString::Printf(TEXT("%s  ->  %s   (%.2f %s)"), *origName, *destName, job.DistanceMi * distScale, distUnit);
                     txt(mx + 88.f, cy + 34.f, routeLine, .80f, soft);
 
                     FString badgeText = TEXT("Pull-through Bay");
@@ -481,6 +537,10 @@ void AHaulHUD::DrawHUD()
                     const FString cargoLine = FString::Printf(TEXT("%s  |  %s  |  Untimed"),
                         *FormatPounds(job.CargoMassKg), *dispName);
                     txt(mx + 88.f, cy + 56.f, cargoLine, .76f, muted);
+                    if(job.TrailerType == Haul::ETrailerType::Flatbed && !bFlatbedBadgeOnTitle){
+                        // Fallback for a very long cargo name: badge follows the payload line instead
+                        txt(mx + 88.f + textW(cargoLine, .76f) + 14.f, cy + 56.f, flatbedBadge, .76f, gravelCol);
+                    }
 
                     FString marketNote;
                     FLinearColor noteCol = muted;
@@ -523,8 +583,15 @@ void AHaulHUD::DrawHUD()
                 txtRight(mx + mw - 44.f, cy + 16.f, statusStr, .82f, bLoaded ? good : gold);
 
                 txt(mx + 46.f, cy + 46.f, job.CargoName, 1.28f, cream);
-                const FString routeInfo = FString::Printf(TEXT("%s  ->  %s   (%.2f MI remaining)   |   Dispatch: %s"),
-                    *origName, *destName, FMath::Max(0., d->RouteRemainingMi), *dispName);
+                const bool bJobFlatbed = job.TrailerType == Haul::ETrailerType::Flatbed;
+                const FString equipLine = bJobFlatbed
+                    ? FString::Printf(TEXT("TRAILER: %s   [FLATBED SUPPLIED]"), *Haul::FCareerState::TrailerName(job.TrailerType))
+                    : FString::Printf(TEXT("TRAILER: %s"), *Haul::FCareerState::TrailerName(job.TrailerType));
+                if(mx + 46.f + textW(job.CargoName, 1.28f) + 20.f <= mx + mw - 44.f - textW(equipLine, .80f)){
+                    txtRight(mx + mw - 44.f, cy + 54.f, equipLine, .80f, bJobFlatbed ? gravelCol : muted);
+                }
+                const FString routeInfo = FString::Printf(TEXT("%s  ->  %s   (%.2f %s remaining)   |   Dispatch: %s"),
+                    *origName, *destName, FMath::Max(0., d->RouteRemainingMi) * distScale, distUnit, *dispName);
                 txt(mx + 46.f, cy + 84.f, routeInfo, .86f, soft);
 
                 const FString payloadInfo = FString::Printf(TEXT("Payload: %s     |     Base Pay: %s     |     Bay Bonus: +%s"),
@@ -558,7 +625,7 @@ void AHaulHUD::DrawHUD()
                     : FString::Printf(TEXT("Up to %s  /  tow + diesel, keeps contract"), *FormatMoney(FMath::Min(d->Career.Cash, Haul::MaxRecoveryCost)));
                 txtRight(mx + mw - 44.f, actY2 + 14.f, recCost, .80f, soft);
             }
-        }else{
+        }else if(bTab1){
             // Tab 1: Diesel & Garage (with Dale Kowalski loyalty discount status)
             const bool bAtService = Haul::InMillhavenServiceBay(d->GetActorLocation());
             const double discountFactor = d->Career.ServiceDiscountFactor();
@@ -570,7 +637,7 @@ void AHaulHUD::DrawHUD()
             txt(mx + 44.f, banY + 6.f,
                 bAtService
                     ? TEXT("PARKED AT MILLHAVEN DIESEL & SERVICE   /   Pumps, repairs, and upgrades ready")
-                    : TEXT("AWAY FROM SERVICE BAY   /   Drive under Millhaven Diesel & Service canopy for [1]-[5]"),
+                    : TEXT("AWAY FROM SERVICE BAY   /   Drive under Millhaven Diesel & Service canopy for [1]-[6]"),
                 .82f, bAtService ? good : gold);
             const FString loyaltyLine = bLoyaltyActive
                 ? FString::Printf(TEXT("DALE KOWALSKI: RELIABILITY %d   (10%% LOYALTY DISCOUNT ACTIVE ON DIESEL & REPAIRS)"), d->Career.Reliability)
@@ -586,14 +653,9 @@ void AHaulHUD::DrawHUD()
             const bool bHealthy = d->Career.Wear <= 0.01;
             const int32 repairCost = d->Career.EstimatedRepairCost();
 
+            // Seven rows ([1]-[6] and [B]) at a 54 px pitch, 48 px tall: my + 184 .. my + 556, above the footer rule at my + 572
             auto drawServiceRow = [&](int32 idx, const FString& keyTag, const FString& title, const FString& desc, const FString& rightLabel, FLinearColor accentCol, FLinearColor rightCol){
-                const float rowY = my + 184.f + idx * 60.f;
-                rect(mx + 28.f, rowY, mw - 56.f, 52.f, inkCard);
-                rect(mx + 28.f, rowY, 4.f, 52.f, accentCol);
-                txt(mx + 44.f, rowY + 14.f, keyTag, .96f, accentCol);
-                txt(mx + 92.f, rowY + 7.f, title, .92f, cream);
-                txt(mx + 92.f, rowY + 29.f, desc, .76f, muted);
-                txtRight(mx + mw - 44.f, rowY + 14.f, rightLabel, .92f, rightCol);
+                drawBoardRow(my + 184.f + idx * 54.f, 48.f, keyTag, title, desc, rightLabel, accentCol, rightCol);
             };
 
             const FString fuelDesc = bLoyaltyActive
@@ -646,12 +708,71 @@ void AHaulHUD::DrawHUD()
             const FString recRight = d->Career.Cash <= 0
                 ? TEXT("FREE (ASSIST)")
                 : FString::Printf(TEXT("%s MAX"), *FormatMoney(FMath::Min(d->Career.Cash, Haul::MaxRecoveryCost)));
+            // [6] Repaint: same price and rounding as FCareerState::Repaint
+            const int32 repaintCost = FMath::RoundToInt32(static_cast<double>(Haul::RepaintCost) * discountFactor);
+            const int32 paintNow = FMath::Clamp(d->Career.CabPaint, 0, Haul::CabPaintCount - 1);
+            const int32 paintNext = (paintNow + 1) % Haul::CabPaintCount;
+            const bool bCanPaint = bAtService && d->Career.Cash >= repaintCost;
+            const FString paintDesc = FString::Printf(TEXT("Now: %s   ->   Next: %s%s"),
+                *Haul::FCareerState::CabPaintDef(paintNow).Name,
+                *Haul::FCareerState::CabPaintDef(paintNext).Name,
+                discountFactor < 0.999 ? TEXT("   (10% loyalty discount)") : TEXT(""));
             drawServiceRow(
-                5, TEXT("[B]"), TEXT("Roadside Recovery"),
+                5, TEXT("[6]"), TEXT("Repaint Cab"),
+                paintDesc,
+                FormatMoney(repaintCost),
+                bCanPaint ? gold : muted,
+                bCanPaint ? cream : muted);
+
+            drawServiceRow(
+                6, TEXT("[B]"), TEXT("Roadside Recovery"),
                 TEXT("Tow to safe checkpoint + emergency diesel (works anywhere, keeps active job)"),
                 recRight,
                 gold,
                 gold);
+        }else{
+            // Tab 2: Options (comfort settings only; nothing here touches pay or contracts)
+            const float banY = my + 122.f;
+            rect(mx + 28.f, banY, mw - 56.f, 40.f, inkCard);
+            rect(mx + 28.f, banY, 4.f, 40.f, soft);
+            txt(mx + 44.f, banY + 10.f, TEXT("CAB OPTIONS   /   Press 1-3 to change a setting"), .82f, soft);
+
+            const Haul::ESteeringFeel feel = d->Career.SteeringFeel;
+            const FString feelDesc = feel == Haul::ESteeringFeel::Gentle
+                ? TEXT("Gentle: slower, calmer wheel")
+                : (feel == Haul::ESteeringFeel::Quick
+                    ? TEXT("Quick: faster wheel for tight yards")
+                    : TEXT("Standard: balanced wheel response"));
+            drawBoardRow(my + 176.f, 52.f, TEXT("[1]"), TEXT("Steering feel"), feelDesc,
+                Haul::FCareerState::SteeringFeelName(feel).ToUpper(), gold, cream);
+
+            drawBoardRow(my + 236.f, 52.f, TEXT("[2]"), TEXT("Speed units"),
+                bKmh ? TEXT("Speed in km/h, distances in kilometres") : TEXT("Speed in mph, distances in miles"),
+                bKmh ? TEXT("KM/H") : TEXT("MPH"), gold, cream);
+
+            const int32 vol = FMath::Clamp(d->Career.RadioVolume, 0, Haul::MaxRadioVolume);
+            const FString volLabel = vol <= 0 ? FString(TEXT("OFF")) : FString::Printf(TEXT("%d / %d"), vol, Haul::MaxRadioVolume);
+            const FString radioDesc = FString::Printf(TEXT("Station: %s   /   O changes station"), *Haul::FCareerState::RadioName(d->Career.Radio));
+            const float volRowY = my + 296.f;
+            drawBoardRow(volRowY, 52.f, TEXT("[3]"), TEXT("Radio volume"), radioDesc, volLabel, gold, vol <= 0 ? muted : cream);
+            const float segW = 16.f, segGap = 5.f;
+            const float segRight = mx + mw - 44.f - textW(volLabel, .92f) - 16.f;
+            for(int32 i = 0; i < Haul::MaxRadioVolume; i++){
+                const float segX = segRight - (Haul::MaxRadioVolume - i) * (segW + segGap) + segGap;
+                rect(segX, volRowY + 20.f, segW, 12.f, i < vol ? gold : barBg);
+            }
+
+            // Places found
+            const bool bOverlook = d->Career.OverlookDiscovered;
+            const float plY = my + 366.f;
+            rect(mx + 28.f, plY, mw - 56.f, 52.f, inkCard);
+            rect(mx + 28.f, plY, 4.f, 52.f, bOverlook ? good : muted);
+            txt(mx + 44.f, plY + 7.f, bOverlook ? TEXT("PLACES FOUND 1/1") : TEXT("PLACES FOUND 0/1"), .86f, bOverlook ? good : soft);
+            txt(mx + 44.f, plY + 29.f,
+                bOverlook ? TEXT("KETTLE BROOK OVERLOOK   /   FOUND") : TEXT("???   /   Not yet found"),
+                .76f, bOverlook ? cream : muted);
+
+            txt(mx + 28.f, my + 546.f, TEXT("These options never change pay or contracts."), .78f, muted);
         }
 
         // Modal Footer
@@ -672,7 +793,7 @@ void AHaulHUD::DrawHUD()
         }
     }
 
-    // 7. Pause / Controls Overlay (18 rows cleanly inside 810 px height)
+    // 7. Pause / Controls Overlay (20 rows cleanly inside 810 px height)
     if(!d->ShowHelp) return;
     rect(0.f, 0.f, w, h, FLinearColor(.002f, .005f, .007f, .58f));
     const float pw = 780.f, ph = 720.f;
@@ -681,17 +802,19 @@ void AHaulHUD::DrawHUD()
     rect(a, b, pw, ph, ink);
     rect(a, b, pw, 4.f, gold);
     txt(a + 34.f, b + 16.f, TEXT("THE LAST HAUL"), 1.78f, cream);
-    txt(a + 34.f, b + 56.f, TEXT("NORTH COUNTRY CORRIDOR    /    MILESTONES 4 & 5      PAUSED"), .88f, gold);
+    txt(a + 34.f, b + 56.f, TEXT("NORTH COUNTRY CORRIDOR    /    MILESTONE 6      PAUSED"), .88f, gold);
     rect(a + 34.f, b + 82.f, pw - 68.f, 1.f, divider);
     const TCHAR* rows[][3] = {
         {TEXT("Accelerate / brake"), TEXT("W / S"), TEXT("RT / LT")},
         {TEXT("Steer"), TEXT("A / D"), TEXT("Left stick")},
         {TEXT("Drive / reverse at rest"), TEXT("V"), TEXT("B")},
         {TEXT("Parking brake"), TEXT("Space"), TEXT("A")},
-        {TEXT("Freight Board / Garage (stopped)"), TEXT("J"), TEXT("View / Back")},
+        {TEXT("Freight / Garage / Options board"), TEXT("J (stopped)"), TEXT("View / Back")},
+        {TEXT("Board tab: Freight/Garage/Options"), TEXT("Tab"), TEXT("")},
         {TEXT("Load / unload / service / assist"), TEXT("E"), TEXT("")},
         {TEXT("Roadside recovery"), TEXT("B"), TEXT("")},
         {TEXT("Headlights on / off"), TEXT("K"), TEXT("")},
+        {TEXT("Radio station (next / off)"), TEXT("O"), TEXT("")},
         {TEXT("Cycle weather (Clear/Fog/Rain)"), TEXT("G"), TEXT("")},
         {TEXT("Advance time of day"), TEXT("N"), TEXT("")},
         {TEXT("Empty / loaded van (free drive)"), TEXT("L"), TEXT("D-Pad Up")},
@@ -703,8 +826,8 @@ void AHaulHUD::DrawHUD()
         {TEXT("Engine on / off"), TEXT("I at rest"), TEXT("")},
         {TEXT("Mirror zoom / HUD"), TEXT("M / H"), TEXT("")}
     };
-    for(int i = 0; i < 18; i++){
-        const float yy = b + 92.f + i * 31.f;
+    for(int i = 0; i < 20; i++){
+        const float yy = b + 90.f + i * 28.f;
         txt(a + 34.f, yy, rows[i][0], .88f, soft);
         txt(a + 400.f, yy, rows[i][1], .88f, cream);
         txt(a + 585.f, yy, rows[i][2], .88f, cream);

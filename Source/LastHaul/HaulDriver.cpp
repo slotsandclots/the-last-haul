@@ -21,6 +21,10 @@
 #include "UnrealClient.h"
 #include "InputKeyEventArgs.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonWriter.h"
+#include "Serialization/JsonSerializer.h"
 
 using namespace Haul;
 
@@ -120,9 +124,11 @@ void AHaulDriver::BeginPlay()
         pc->SetInputMode(FInputModeGameOnly());
         pc->bShowMouseCursor=false;
     }
+    ApplyCabPaint();
+    MakeRadio();
     UpdateAtmosphere(0);
     UpdateRouteGuide();
-    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven-Riverton-Pine Creek Milestones 4 & 5"));
+    UE_LOG(LogTemp,Display,TEXT("HAUL_READY - Millhaven-Riverton-Pine Creek Milestone 6"));
 }
 
 void AHaulDriver::EndPlay(const EEndPlayReason::Type reason)
@@ -233,11 +239,11 @@ void AHaulDriver::UpdateAtmosphere(double dt)
         fogStart=900.f;
         fogColor=FLinearColor(0.66f*nightFogScale,0.73f*nightFogScale,0.80f*nightFogScale);
     }else if(Career.Weather==EWeatherType::Rain){
-        sunIntensity*=0.42f;
-        skyIntensity*=0.72f;
+        sunIntensity*=0.32f;
+        skyIntensity*=0.66f;
         fogDensity=0.026f;
         fogStart=1500.f;
-        fogColor=FLinearColor(0.42f*nightFogScale,0.47f*nightFogScale,0.53f*nightFogScale);
+        fogColor=FLinearColor(0.36f*nightFogScale,0.39f*nightFogScale,0.43f*nightFogScale);
     }
 
     if(SunLight){
@@ -288,10 +294,11 @@ void AHaulDriver::Message(FString text){Notice=MoveTemp(text); NoticeTime=2.8;}
 
 double AHaulDriver::CurrentMassKg() const
 {
-    if(!TrailerAttached) return 8620.;
-    if(!TrailerLoaded) return 14970.;
+    if(!TrailerAttached) return TractorMassKg;
+    const double emptyKg=TractorMassKg+TrailerTareKg(Career.CurrentTrailer);
+    if(!TrailerLoaded) return emptyKg;
     const double cargoKg=(Career.Stage==EJobStage::Loaded)?Career.ActiveJob.CargoMassKg:17240.;
-    return 14970.+cargoKg;
+    return emptyKg+cargoKg;
 }
 
 FVector AHaulDriver::GetTrailerCenter() const
@@ -317,7 +324,8 @@ void AHaulDriver::RestoreToCheckpoint(bool bStraightenTrailer)
         (RoadDistance(safeRear.X,safeRear.Y)<1600. || InMillhavenYard(safeRear) ||
          InRivertonYard(safeRear) || InRivertonReverseBay(safeRear) ||
          OnRidgeCutoff(safeRear) || OnCutoffBridge(safeRear) ||
-         InPineCreekYard(safeRear) || InRoadsideEventZone(safeRear));
+         InPineCreekYard(safeRear) || InRoadsideEventZone(safeRear) ||
+         OnOverlookLoop(safeRear));
     if(!safeValid){
         safeRear=V(-323,204,0);
         safeHeading=0.;
@@ -390,6 +398,10 @@ void AHaulDriver::ResetRig()
 
 void AHaulDriver::ToggleLoad()
 {
+    if(Career.CurrentTrailer==ETrailerType::Flatbed){
+        Message(FString::Printf(TEXT("%s is loaded by the Pine Creek yard   /   Deliver it or cancel in J"),*FCareerState::TrailerName(Career.CurrentTrailer)));
+        return;
+    }
     if(Career.Stage!=EJobStage::None){
         Message(TEXT("Load controlled by active contract   /   Use E at bay or cancel in J"));
         return;
@@ -733,6 +745,13 @@ void AHaulDriver::UpdateRouteGuide()
 
 // Rear bogie bicycle model + articulated 48-ft dry van (L_t = 11.20 m) in SI units.
 // Drive force is capped by traction at launch and available power once moving.
+static bool NearOverlookLoop(V p)
+{
+    // Same forgiving 4 m margin the other yards and pull-offs get around their drivable area.
+    return OnOverlookLoop(p) || OnOverlookLoop(p+V(400,0,0)) || OnOverlookLoop(p-V(400,0,0)) ||
+        OnOverlookLoop(p+V(0,400,0)) || OnOverlookLoop(p-V(0,400,0));
+}
+
 void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
 {
     if(!bSuspendUpkeep && Career.FuelLiters<=0.001){
@@ -758,7 +777,8 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
     CurrentGrossKg=mass;
     const double latGrip=asphalt?(3.45*(isRain?0.92:1.0)):(gravel?2.65:2.1);
     const double lock=FMath::Min(.655,atan(5.55*latGrip/FMath::Max(1.,v*v)));
-    Steer=FMath::FInterpConstantTo(Steer,lock*turn,dt,(fabs(turn)>.01?.79:1.12)*(.28+lock));
+    const double steerFeel=(Testing || CheckKeys)?1.:Career.SteeringFactor();
+    Steer=FMath::FInterpConstantTo(Steer,lock*turn,dt,(fabs(turn)>.01?.79:1.12)*(.28+lock)*steerFeel);
     const double slope=(Elevation(Rear.X+555*dir.X)-Elevation(Rear.X))/555.;
     constexpr double ratios[]={0,13.0,8.1,5.25,3.43,2.29,1.55,1.08,.81};
     const double shaft=v*3.75*60/(2.*PI*.52);
@@ -825,7 +845,7 @@ void AHaulDriver::Advance(double dt,double gas,double brake,double turn)
         const bool inPineCreek=InPineCreekYard(p) || (p.X>-5500 && p.X<6500 && p.Y<=-2*Radius && p.Y>-2*Radius-5700);
         const bool inRoadside=InRoadsideEventZone(p) || (p.X>=9800 && p.X<=15200 && p.Y>=-16000 && p.Y<=-14000);
         const bool onCutoff=OnRidgeCutoff(p) || OnCutoffBridge(p) || (p.Y<=500 && p.Y>=-2*Radius-500 && fabs(p.X-55200)<620);
-        if(RoadDistance(p.X,p.Y)>1850 && !inMillhaven && !inRiverton && !inPineCreek && !inRoadside && !onCutoff) return true;
+        if(RoadDistance(p.X,p.Y)>1850 && !inMillhaven && !inRiverton && !inPineCreek && !inRoadside && !onCutoff && !NearOverlookLoop(p)) return true;
         const double radSq=rad*rad;
         for(const auto& bounds:Obstacles){
             if(bounds.ComputeSquaredDistanceToPoint(FVector2D(p.X,p.Y))<radSq) return true;
@@ -994,6 +1014,8 @@ void AHaulDriver::Tick(float dt)
 
     if(Testing){TestDrive();return;}
 
+    UpdateRadio(dt);
+
     NoticeTime=FMath::Max(0.,NoticeTime-dt);
     Career.LastReceipt.ShowTimer=FMath::Max(0.,Career.LastReceipt.ShowTimer-dt);
 
@@ -1004,9 +1026,10 @@ void AHaulDriver::Tick(float dt)
             if(EngineAudio) EngineAudio->SetPaused(false);
             return;
         }
-        if(press(EKeys::Tab) || press(EKeys::Left) || press(EKeys::Right) ||
-           press(EKeys::Gamepad_LeftShoulder) || press(EKeys::Gamepad_RightShoulder)){
-            BoardTab=(BoardTab==0)?1:0;
+        if(press(EKeys::Tab) || press(EKeys::Right) || press(EKeys::Gamepad_RightShoulder)){
+            BoardTab=(BoardTab+1)%3;
+        }else if(press(EKeys::Left) || press(EKeys::Gamepad_LeftShoulder)){
+            BoardTab=(BoardTab+2)%3;
         }
         if(press(EKeys::B)){
             ShowBoard=false;
@@ -1043,7 +1066,7 @@ void AHaulDriver::Tick(float dt)
                 }
                 Message(msg);
             }
-        }else{
+        }else if(BoardTab==1){
             const V loc=GetActorLocation();
             const bool inService=InMillhavenServiceBay(loc);
             const bool p1=press(EKeys::One) || press(EKeys::NumPadOne);
@@ -1051,7 +1074,8 @@ void AHaulDriver::Tick(float dt)
             const bool p3=press(EKeys::Three) || press(EKeys::NumPadThree);
             const bool p4=press(EKeys::Four) || press(EKeys::NumPadFour);
             const bool p5=press(EKeys::Five) || press(EKeys::NumPadFive);
-            if(p1 || p2 || p3 || p4 || p5){
+            const bool p6=press(EKeys::Six) || press(EKeys::NumPadSix);
+            if(p1 || p2 || p3 || p4 || p5 || p6){
                 if(!inService){
                     Message(TEXT("Drive to Millhaven Diesel & Service bay to service truck"));
                 }else{
@@ -1068,6 +1092,9 @@ void AHaulDriver::Tick(float dt)
                         changed=Career.BuyUpgrade(EUpgradeId::HeavyBrakes,msg);
                     }else if(p5){
                         changed=Career.BuyUpgrade(EUpgradeId::AuxTanks,msg);
+                    }else if(p6){
+                        changed=Career.Repaint(msg);
+                        if(changed) ApplyCabPaint();
                     }
                     if(changed){
                         SaveCareerCheckpoint();
@@ -1076,6 +1103,23 @@ void AHaulDriver::Tick(float dt)
                     Message(msg);
                 }
             }
+        }else{
+            // Options work anywhere. The settings are written to the save without moving the safe checkpoint.
+            bool changed=true;
+            if(press(EKeys::One) || press(EKeys::NumPadOne)){
+                Message(FString::Printf(TEXT("Steering feel: %s"),*FCareerState::SteeringFeelName(Career.CycleSteeringFeel())));
+            }else if(press(EKeys::Two) || press(EKeys::NumPadTwo)){
+                Career.UseKmh=!Career.UseKmh;
+                Message(Career.UseKmh?TEXT("Speed units: km/h"):TEXT("Speed units: mph"));
+            }else if(press(EKeys::Three) || press(EKeys::NumPadThree)){
+                const int32 volume=Career.CycleRadioVolume();
+                Message(volume>0
+                    ? FString::Printf(TEXT("Radio volume: %d of %d"),volume,MaxRadioVolume)
+                    : FString(TEXT("Radio volume: muted")));
+            }else{
+                changed=false;
+            }
+            if(changed && !Testing && !CheckKeys) Career.SaveAtomic(SavePath);
         }
         return;
     }
@@ -1144,6 +1188,9 @@ void AHaulDriver::Tick(float dt)
         Message(ShowMirror?TEXT("Mirrors   /   Normal"):TEXT("Mirrors   /   Wide"));
     }
     if(press(EKeys::H))ShowHUD=!ShowHUD;
+    if(press(EKeys::O)){
+        Message(FString::Printf(TEXT("Radio: %s"),*FCareerState::RadioName(Career.CycleRadio())));
+    }
     if(press(EKeys::K)){
         HeadlightsManualOverride=true;
         HeadlightsOn=!HeadlightsOn;
@@ -1198,6 +1245,25 @@ void AHaulDriver::Tick(float dt)
             Message(TEXT("Checkpoint saved   /   Riverton Bridge"));
         }
     }
+
+    // Kettle Brook Overlook: slowing below 5 mph on the pad records the place once. It is never an objective.
+    if(!Testing && !CheckKeys){
+        const bool onPad=InOverlookZone(GetActorLocation()) || (TrailerAttached && InOverlookZone(GetTrailerCenter()));
+        if(!onPad){
+            OverlookPromptShown=false;
+        }else if(!Career.OverlookDiscovered){
+            if(fabs(Speed)*2.23694<5.){
+                FString msg;
+                if(Career.DiscoverOverlook(msg)){
+                    Message(msg);
+                    SaveCareerCheckpoint();
+                }
+            }else if(!OverlookPromptShown){
+                OverlookPromptShown=true;
+                Message(TEXT("Kettle Brook Overlook   /   Slow below 5 mph to take in the view"));
+            }
+        }
+    }
 }
 
 void AHaulDriver::TestDrive()
@@ -1240,6 +1306,8 @@ void AHaulDriver::TestDrive()
         ok &= careerTrafficOK;
         const bool worldSysOK=TestRegionalAndWorldSystems();
         ok &= worldSysOK;
+        const bool milestone6OK=TestMilestone6();
+        ok &= milestone6OK;
         UE_LOG(LogTemp,Display,TEXT("HAUL_TEST %s peak %.1f mph brake reverse steer reset hold"),ok?TEXT("PASS"):TEXT("FAIL"),peak*2.23694);
         Career.ResetNewCareer();
         Career.Weather=EWeatherType::Clear;
@@ -1416,7 +1484,48 @@ void AHaulDriver::TestDrive()
         HeadlightsManualOverride=false;
         UpdateAtmosphere(0);
     }
-    if(Frame==1232)FPlatformMisc::RequestExit(false);
+
+    // Milestone 6 visual verification captures: OverlookApproach, Overlook, OverlookView, Options
+    if(Frame==1230){
+        Career.ResetNewCareer();
+        Career.Radio=ERadioStation::NorthCountryAM;
+        TrailerAttached=true;
+        TrailerLoaded=false;
+        ResetRig();
+        Rear=V(26200,204,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=0;
+        TrailerPitch=0;
+        Speed=9.0;Gear=5;Rpm=1380;
+        NoticeTime=0;
+        Outside=false;Pan=0;Tilt=0;
+        UpdateView(0);
+        UpdateRouteGuide();
+    }
+    if(Frame==1260)snap(TEXT("OverlookApproach"));
+    if(Frame==1264){
+        Career.CabPaint=1;
+        ApplyCabPaint();
+        Rear=V(34750,1200,0);
+        TrailerPos=Rear;
+        Heading=TrailerHeading=0;
+        TrailerPitch=0;
+        Speed=0;Gear=1;Rpm=625;Parked=true;
+        NoticeTime=0;
+        Outside=true;Pan=-40;Tilt=-6;
+        UpdateView(0);
+    }
+    if(Frame==1294)snap(TEXT("Overlook"));
+    if(Frame==1298){Outside=false;Pan=78;Tilt=0;UpdateView(0);}
+    if(Frame==1328)snap(TEXT("OverlookView"));
+    if(Frame==1332){Pan=0;ShowBoard=true;BoardTab=2;NoticeTime=0;}
+    if(Frame==1350)snap(TEXT("Options"));
+    if(Frame==1354){
+        ShowBoard=false;
+        Career.ResetNewCareer();
+        ApplyCabPaint();
+    }
+    if(Frame==1360)FPlatformMisc::RequestExit(false);
     UpdateAtmosphere(1./60.);
     UpdateView(1./60.);
     UpdateRouteGuide();
@@ -1926,6 +2035,354 @@ bool AHaulDriver::TestRegionalAndWorldSystems()
     return routesOK && econOK && weatherOK && eventsOK;
 }
 
+bool AHaulDriver::TestMilestone6()
+{
+    const FString savePath=FPaths::ProjectSavedDir()/TEXT("TestCareerSaveM6.json");
+    const FString legacyPath=FPaths::ProjectSavedDir()/TEXT("TestCareerSaveM6Legacy.json");
+    auto cleanupFiles=[&](){
+        for(const FString& path:{savePath,legacyPath}){
+            IFileManager::Get().Delete(*path,false,true,true);
+            IFileManager::Get().Delete(*(path+TEXT(".bak")),false,true,true);
+            IFileManager::Get().Delete(*(path+TEXT(".tmp")),false,true,true);
+        }
+    };
+    cleanupFiles();
+
+    const FCareerState savedCareer=Career;
+    const V savedRear=Rear;
+    const double savedHeading=Heading;
+    const V savedTrailerPos=TrailerPos;
+    const double savedTrailerHeading=TrailerHeading;
+    const bool savedAttached=TrailerAttached;
+    const bool savedLoaded=TrailerLoaded;
+    const bool savedSuspend=bSuspendUpkeep;
+    const bool savedFuelEmpty=FuelEmpty;
+    const bool savedIgnition=Ignition;
+
+    FString msg,status;
+    auto flatbedOffer=[](const FCareerState& s)->int32{
+        for(int32 i=0;i<s.Offers.Num();i++){
+            if(s.Offers[i].TrailerType==ETrailerType::Flatbed) return i;
+        }
+        return INDEX_NONE;
+    };
+
+    // 1. flatbed: the Pine Creek lumber contract swaps the van for the yard's flatbed at 28,780 kg gross
+    Career.ResetNewCareer();
+    Speed=0;
+    TrailerAttached=false;
+    TrailerLoaded=false;
+    const double bobKg=CurrentMassKg();
+    TrailerAttached=true;
+    const double emptyVanKg=CurrentMassKg();
+    TrailerLoaded=true;
+    const double loadedVanKg=CurrentMassKg();
+    bool flatbedOK=(bobKg==8620. && emptyVanKg==14970. && fabs(loadedVanKg-32210.)<0.01);
+
+    FCareerState f;
+    f.ResetNewCareer();
+    const int32 lumberIndex=flatbedOffer(f);
+    flatbedOK &= (lumberIndex!=INDEX_NONE && f.CurrentTrailer==ETrailerType::DryVan);
+    for(int32 i=0;i<f.Offers.Num();i++){
+        flatbedOK &= (i==lumberIndex)
+            ? (f.Offers[i].OriginId==EFacilityId::PineCreek && f.Offers[i].DestId==EFacilityId::Millhaven)
+            : (f.Offers[i].TrailerType==ETrailerType::DryVan);
+    }
+    flatbedOK &= f.AcceptOffer(lumberIndex,msg);
+    flatbedOK &= (f.CurrentTrailer==ETrailerType::DryVan);
+    flatbedOK &= f.TryLoadAtFacility(EFacilityId::PineCreek,true,true,msg);
+    flatbedOK &= (f.Stage==EJobStage::Loaded && f.CurrentTrailer==ETrailerType::Flatbed);
+    Career=f;
+    TrailerAttached=true;
+    TrailerLoaded=true;
+    const double flatbedGrossKg=CurrentMassKg();
+    flatbedOK &= fabs(flatbedGrossKg-28780.)<1.;
+    ToggleLoad();
+    flatbedOK &= TrailerLoaded;
+    Career.Stage=EJobStage::None; // even without the contract guard, L never touches the flatbed
+    ToggleLoad();
+    flatbedOK &= TrailerLoaded;
+
+    // 2. vanBack: delivering the lumber puts the dry van back on the fifth wheel
+    FCareerState delivered=f;
+    const int32 cashBeforeLumber=delivered.Cash;
+    bool vanBackOK=delivered.TryUnloadAtFacility(EFacilityId::Millhaven,true,false,true,msg);
+    vanBackOK &= (delivered.CurrentTrailer==ETrailerType::DryVan && delivered.Stage==EJobStage::None &&
+                  delivered.CompletedJobs==1 && delivered.Cash>cashBeforeLumber);
+    Career=delivered;
+    TrailerLoaded=false;
+    vanBackOK &= (CurrentMassKg()==14970.);
+
+    // 3. cancelBack: cancelling before or after loading always leaves the dry van
+    FCareerState cancelled;
+    cancelled.ResetNewCareer();
+    bool cancelBackOK=cancelled.AcceptOffer(flatbedOffer(cancelled),msg);
+    cancelBackOK &= cancelled.CancelActiveJob(msg) && cancelled.CurrentTrailer==ETrailerType::DryVan;
+    cancelBackOK &= cancelled.AcceptOffer(flatbedOffer(cancelled),msg);
+    cancelBackOK &= cancelled.TryLoadAtFacility(EFacilityId::PineCreek,true,true,msg);
+    cancelBackOK &= (cancelled.CurrentTrailer==ETrailerType::Flatbed);
+    cancelBackOK &= cancelled.CancelActiveJob(msg);
+    cancelBackOK &= (cancelled.CurrentTrailer==ETrailerType::DryVan && cancelled.Stage==EJobStage::None);
+
+    // 4. persist3: a mid-haul flatbed and every M6 setting round-trip through a schema v3 save,
+    //    and reload, R recovery and roadside recovery all keep the flatbed and its lumber
+    const V bayRear(-1100,-18450,0);
+    FCareerState p=f;
+    p.Radio=ERadioStation::ValleyClassics;
+    p.RadioVolume=1;
+    p.CabPaint=3;
+    p.SteeringFeel=ESteeringFeel::Quick;
+    p.UseKmh=true;
+    p.OverlookDiscovered=true;
+    p.RecordCheckpoint(bayRear,PI,bayRear,PI,true,true);
+    bool persistOK=p.SaveAtomic(savePath);
+    FCareerState reloaded;
+    persistOK &= reloaded.LoadWithFallback(savePath,status);
+    persistOK &= (reloaded.Stage==EJobStage::Loaded &&
+                  reloaded.CurrentTrailer==ETrailerType::Flatbed &&
+                  reloaded.ActiveJob.TrailerType==ETrailerType::Flatbed &&
+                  reloaded.ActiveJob.Id==p.ActiveJob.Id &&
+                  reloaded.Radio==ERadioStation::ValleyClassics &&
+                  reloaded.RadioVolume==1 &&
+                  reloaded.CabPaint==3 &&
+                  reloaded.SteeringFeel==ESteeringFeel::Quick &&
+                  reloaded.UseKmh && reloaded.OverlookDiscovered);
+    auto flatbedHitched=[&](){
+        return TrailerAttached && TrailerLoaded && Career.Stage==EJobStage::Loaded &&
+            Career.CurrentTrailer==ETrailerType::Flatbed && fabs(CurrentGrossKg-28780.)<1. &&
+            FVector2D::Distance(FVector2D(Rear),FVector2D(bayRear))<0.5;
+    };
+    Career=reloaded;
+    TrailerLoaded=false;
+    RestoreToCheckpoint(false);
+    persistOK &= flatbedHitched();
+    RestoreToCheckpoint(true);
+    persistOK &= flatbedHitched();
+    HandleRecovery();
+    persistOK &= flatbedHitched();
+
+    // 5. legacy: a schema v2 save without any M6 field still loads, with the defaults
+    FCareerState old=delivered;
+    old.Radio=ERadioStation::WeatherBand;
+    old.RadioVolume=0;
+    old.CabPaint=2;
+    old.SteeringFeel=ESteeringFeel::Gentle;
+    old.UseKmh=true;
+    old.OverlookDiscovered=true;
+    bool legacyOK=old.SaveAtomic(savePath);
+    FString jsonText;
+    TSharedPtr<FJsonObject> root;
+    legacyOK &= FFileHelper::LoadFileToString(jsonText,*savePath);
+    legacyOK &= FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(jsonText),root) && root.IsValid();
+    if(legacyOK){
+        int32 writtenVersion=0;
+        persistOK &= root->TryGetNumberField(TEXT("SchemaVersion"),writtenVersion) && writtenVersion==3;
+        // Only what the Milestone 5 writer produced survives.
+        const TCHAR* v2Fields[]={
+            TEXT("Cash"),TEXT("CompletedJobs"),TEXT("NextJobId"),TEXT("Stage"),
+            TEXT("FuelLiters"),TEXT("FuelCapacityLiters"),TEXT("Wear"),TEXT("JobStartWear"),
+            TEXT("HasTurbo"),TEXT("HasHeavyBrakes"),TEXT("HasAuxTanks"),
+            TEXT("SafeRear"),TEXT("SafeHeading"),TEXT("SafeTrailerPos"),TEXT("SafeTrailerHeading"),
+            TEXT("SafeTrailerAttached"),TEXT("SafeLoaded"),
+            TEXT("MillhavenStock"),TEXT("RivertonPartsStock"),TEXT("RivertonPaperStock"),TEXT("PineCreekTimberStock"),
+            TEXT("Reliability"),TEXT("RoadsideEventActive"),TEXT("EventsHelped"),TEXT("Weather"),
+            TEXT("TimeOfDayHours"),TEXT("JobsSinceLastEvent"),TEXT("EconomyRecoveryHours"),
+            TEXT("SettledJobIds"),TEXT("ActiveJob"),TEXT("Offers"),TEXT("LastReceipt")};
+        const TSharedRef<FJsonObject> v2=MakeShared<FJsonObject>();
+        v2->SetNumberField(TEXT("SchemaVersion"),2);
+        for(const TCHAR* name:v2Fields){
+            const FString field(name);
+            const TSharedPtr<FJsonValue> value=root->TryGetField(field);
+            if(value.IsValid()) v2->SetField(field,value);
+        }
+        const TSharedPtr<FJsonObject>* activeJob=nullptr;
+        if(v2->TryGetObjectField(TEXT("ActiveJob"),activeJob) && activeJob && activeJob->IsValid()){
+            (*activeJob)->RemoveField(TEXT("TrailerType"));
+        }
+        const TArray<TSharedPtr<FJsonValue>>* offers=nullptr;
+        if(v2->TryGetArrayField(TEXT("Offers"),offers) && offers){
+            for(const TSharedPtr<FJsonValue>& entry:*offers){
+                if(entry.IsValid() && entry->Type==EJson::Object) entry->AsObject()->RemoveField(TEXT("TrailerType"));
+            }
+        }
+        FString v2Text;
+        const TSharedRef<TJsonWriter<>> writer=TJsonWriterFactory<>::Create(&v2Text);
+        legacyOK &= FJsonSerializer::Serialize(v2,writer);
+        legacyOK &= FFileHelper::SaveStringToFile(v2Text,*legacyPath);
+        FCareerState fromV2;
+        legacyOK &= fromV2.LoadWithFallback(legacyPath,status);
+        legacyOK &= (fromV2.Cash==old.Cash && fromV2.CompletedJobs==old.CompletedJobs &&
+                     fromV2.Reliability==old.Reliability && fromV2.Stage==EJobStage::None &&
+                     fromV2.Offers.Num()>=4 &&
+                     fromV2.CurrentTrailer==ETrailerType::DryVan &&
+                     fromV2.Radio==ERadioStation::Off && fromV2.RadioVolume==3 &&
+                     fromV2.CabPaint==0 && fromV2.SteeringFeel==ESteeringFeel::Standard &&
+                     !fromV2.UseKmh && !fromV2.OverlookDiscovered);
+        // Freight still works from the old save.
+        legacyOK &= fromV2.AcceptOffer(0,msg);
+    }
+
+    // 6. paint: each repaint charges once, five repaints wrap to the first scheme, short cash changes nothing
+    FCareerState paint;
+    paint.ResetNewCareer();
+    bool paintOK=(paint.CabPaint==0 && FCareerState::CabPaintDef(0).Name==TEXT("Worn Fleet Red") &&
+                  FCareerState::CabPaintDef(-3).Name==FCareerState::CabPaintDef(0).Name &&
+                  FCareerState::CabPaintDef(99).Name==FCareerState::CabPaintDef(CabPaintCount-1).Name);
+    for(int32 i=0;i<CabPaintCount;i++){
+        for(int32 j=i+1;j<CabPaintCount;j++){
+            paintOK &= FCareerState::CabPaintDef(i).Name!=FCareerState::CabPaintDef(j).Name;
+        }
+    }
+    for(int32 i=1;i<=CabPaintCount;i++){
+        paintOK &= paint.Repaint(msg);
+        paintOK &= (paint.CabPaint==i%CabPaintCount && paint.Cash==StartingCash-RepaintCost*i);
+    }
+    paint.Cash=10;
+    paintOK &= !paint.Repaint(msg) && !msg.IsEmpty() && paint.CabPaint==0 && paint.Cash==10;
+    paint.Cash=500;
+    paint.Reliability=LoyaltyDiscountReliability;
+    const int32 loyalCost=FMath::RoundToInt32(RepaintCost*paint.ServiceDiscountFactor());
+    paintOK &= paint.Repaint(msg) && loyalCost<RepaintCost && paint.Cash==500-loyalCost && paint.CabPaint==1;
+
+    // 7. radio: O visits all four stations and wraps to Off; volume wraps 0..4; the HUD line stays short
+    FCareerState radio;
+    radio.ResetNewCareer();
+    bool radioOK=(radio.Radio==ERadioStation::Off && radio.RadioVolume==3 &&
+                  FCareerState::RadioName(ERadioStation::Off)==TEXT("OFF"));
+    radioOK &= radio.CycleRadio()==ERadioStation::NorthCountryAM;
+    radioOK &= radio.CycleRadio()==ERadioStation::ValleyClassics;
+    radioOK &= radio.CycleRadio()==ERadioStation::WeatherBand;
+    radioOK &= radio.CycleRadio()==ERadioStation::Off && radio.Radio==ERadioStation::Off;
+    for(int32 i=0;i<RadioStationCount;i++){
+        const FString name=FCareerState::RadioName(static_cast<ERadioStation>(i));
+        radioOK &= !name.IsEmpty();
+        for(int32 j=i+1;j<RadioStationCount;j++){
+            radioOK &= name!=FCareerState::RadioName(static_cast<ERadioStation>(j));
+        }
+    }
+    radioOK &= radio.CycleRadioVolume()==4;
+    radioOK &= radio.CycleRadioVolume()==0;
+    radioOK &= radio.CycleRadioVolume()==1 && radio.CycleRadioVolume()==2 && radio.CycleRadioVolume()==3;
+    Career.ResetNewCareer();
+    radioOK &= RadioNowPlaying().IsEmpty();
+    for(int32 i=1;i<RadioStationCount;i++){
+        Career.Radio=static_cast<ERadioStation>(i);
+        radioOK &= RadioNowPlaying().Len()<=40;
+    }
+    Career.Radio=ERadioStation::Off;
+
+    // 8. overlook: discovered once only, free, never blocks freight; the pad is drivable gravel clear of every bay
+    FCareerState look;
+    look.ResetNewCareer();
+    const int32 lookCash=look.Cash;
+    bool overlookOK=!look.OverlookDiscovered;
+    overlookOK &= look.DiscoverOverlook(msg) && look.OverlookDiscovered && msg==TEXT("Discovered   /   Kettle Brook Overlook");
+    overlookOK &= !look.DiscoverOverlook(msg) && msg.IsEmpty() && look.OverlookDiscovered;
+    overlookOK &= (look.Cash==lookCash && look.Reliability==StartingReliability && look.Stage==EJobStage::None);
+    overlookOK &= look.AcceptOffer(0,msg);
+    overlookOK &= look.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    overlookOK &= look.TryUnloadAtFacility(EFacilityId::Riverton,true,false,true,msg);
+    overlookOK &= (look.CompletedJobs==1);
+    FCareerState ignored;
+    ignored.ResetNewCareer();
+    overlookOK &= ignored.AcceptOffer(0,msg);
+    overlookOK &= ignored.TryLoadAtFacility(EFacilityId::Millhaven,true,true,msg);
+    overlookOK &= ignored.TryUnloadAtFacility(EFacilityId::Riverton,true,false,true,msg);
+    overlookOK &= (ignored.CompletedJobs==1 && !ignored.OverlookDiscovered);
+
+    TArray<V> padCells;
+    bool padRulesOK=true;
+    V padSum(0,0,0);
+    for(double x=-21000.;x<=88000.;x+=100.){
+        for(double y=-21500.;y<=7500.;y+=100.){
+            const V cell(x,y,0);
+            if(!InOverlookZone(cell)) continue;
+            padCells.Add(cell);
+            padSum+=cell;
+            padRulesOK &= OnOverlookLoop(cell) && SurfaceAt(cell)==ESurface::Gravel &&
+                !InMillhavenLoadBay(cell) && !InMillhavenServiceBay(cell) &&
+                !InRivertonPullBay(cell) && !InRivertonReverseBay(cell) &&
+                !InPineCreekBay(cell) && !InRoadsideEventZone(cell);
+        }
+    }
+    // Room for the tractor and 48 ft trailer is at least 17 m x 3 m, about 50 cells of 1 m.
+    const bool padSizeOK=padCells.Num()>=30;
+    bool padDriveOK=false;
+    bool padCheckpointOK=false;
+    if(padCells.Num()>0){
+        const V centroid=padSum/static_cast<double>(padCells.Num());
+        V padPoint=padCells[0];
+        for(const V& cell:padCells){
+            if(FVector::DistSquared2D(cell,centroid)<FVector::DistSquared2D(padPoint,centroid)) padPoint=cell;
+        }
+        // A bobtail tractor rolling across the middle of the pad must not meet an invisible wall.
+        Career.ResetNewCareer();
+        bSuspendUpkeep=true;
+        for(int32 k=0;k<8 && !padDriveOK;k++){
+            Heading=k*PI/4.;
+            Rear=padPoint-V(cos(Heading),sin(Heading),0)*323.;
+            TrailerAttached=false;
+            TrailerLoaded=false;
+            Reverse=Parked=false;
+            Ignition=true;
+            Gear=1; ShiftTime=0; Steer=0;
+            Speed=1.;
+            Advance(1./120.,0.,0.,0.);
+            padDriveOK=Speed>0.5;
+        }
+        // The discovery checkpoint on the pad is accepted as a safe place to restore to.
+        Career.ResetNewCareer();
+        Career.RecordCheckpoint(padPoint,0.,padPoint,0.,true,false);
+        RestoreToCheckpoint(false);
+        padCheckpointOK=FVector2D::Distance(FVector2D(Rear),FVector2D(padPoint))<0.5;
+    }
+    overlookOK &= padRulesOK && padSizeOK && padDriveOK && padCheckpointOK;
+
+    // 9. steer: Gentle < Standard < Quick, Standard is exactly 1.0, the cycle wraps
+    FCareerState steer;
+    steer.ResetNewCareer();
+    bool steerOK=(steer.SteeringFeel==ESteeringFeel::Standard && steer.SteeringFactor()==1.0);
+    steer.SteeringFeel=ESteeringFeel::Gentle;
+    const double gentleFactor=steer.SteeringFactor();
+    steer.SteeringFeel=ESteeringFeel::Quick;
+    const double quickFactor=steer.SteeringFactor();
+    steerOK &= fabs(gentleFactor-0.80)<1e-6 && fabs(quickFactor-1.25)<1e-6;
+    steerOK &= steer.CycleSteeringFeel()==ESteeringFeel::Gentle;
+    steerOK &= steer.CycleSteeringFeel()==ESteeringFeel::Standard;
+    steerOK &= steer.CycleSteeringFeel()==ESteeringFeel::Quick;
+    steerOK &= (FCareerState::SteeringFeelName(ESteeringFeel::Gentle)==TEXT("Gentle") &&
+                FCareerState::SteeringFeelName(ESteeringFeel::Standard)==TEXT("Standard") &&
+                FCareerState::SteeringFeelName(ESteeringFeel::Quick)==TEXT("Quick"));
+
+    // Restore prior driver state cleanly
+    Career=savedCareer;
+    Rear=savedRear;
+    Heading=savedHeading;
+    TrailerPos=savedTrailerPos;
+    TrailerHeading=savedTrailerHeading;
+    TrailerAttached=savedAttached;
+    TrailerLoaded=savedLoaded;
+    bSuspendUpkeep=savedSuspend;
+    FuelEmpty=savedFuelEmpty;
+    Ignition=savedIgnition;
+    Speed=Steer=0;
+    Reverse=Parked=false;
+    Gear=1; Rpm=625;
+    CurrentGrossKg=CurrentMassKg();
+    UpdateAtmosphere(0);
+    UpdateView(0);
+    UpdateRouteGuide();
+    cleanupFiles();
+
+    const bool m6OK=flatbedOK && vanBackOK && cancelBackOK && persistOK && legacyOK && paintOK && radioOK && overlookOK && steerOK;
+    UE_LOG(LogTemp,Display,
+        TEXT("HAUL_M6 %s flatbed=%d vanBack=%d cancelBack=%d persist3=%d legacy=%d paint=%d radio=%d overlook=%d steer=%d grossKg=%.0f padCells=%d padRules=%d padDrive=%d padSafe=%d"),
+        m6OK?TEXT("PASS"):TEXT("FAIL"),
+        flatbedOK?1:0,vanBackOK?1:0,cancelBackOK?1:0,persistOK?1:0,legacyOK?1:0,paintOK?1:0,radioOK?1:0,overlookOK?1:0,steerOK?1:0,
+        flatbedGrossKg,padCells.Num(),padRulesOK?1:0,padDriveOK?1:0,padCheckpointOK?1:0);
+    return m6OK;
+}
+
 // Follow the right lane by aiming 10 m ahead at 20 mph. This uses the same
 // steering rate, traction, obstructions and brakes as the real driver.
 bool AHaulDriver::TestCircuit(bool loaded)
@@ -2000,7 +2457,7 @@ void AHaulDriver::TestKeys(APlayerController* pc)
     if(Frame==302){KeysOK &= ShowBoard && BoardTab==0;}
     tap(306,EKeys::Tab);
     if(Frame==312){KeysOK &= ShowBoard && BoardTab==1;}
-    tap(316,EKeys::Tab);
+    tap(316,EKeys::Left);
     if(Frame==322){KeysOK &= ShowBoard && BoardTab==0;}
     tap(326,EKeys::One);
     if(Frame==332){KeysOK &= !ShowBoard && Career.Stage==EJobStage::Accepted;}
@@ -2042,13 +2499,58 @@ void AHaulDriver::TestKeys(APlayerController* pc)
     tap(442,EKeys::N);
     if(Frame==446){KeysOK &= Career.TimeOfDayHours<12.0 && !HeadlightsOn;}
 
-    tap(452,EKeys::Escape);
-    if(Frame==466){
+    // Milestone 6 input checks: Radio (O), third board tab (Tab x2), Options keys 1 / 2 / 3, tab wrap
+    tap(450,EKeys::O);
+    if(Frame==454){KeysM6Radio &= Career.Radio==ERadioStation::NorthCountryAM;}
+    tap(456,EKeys::O);
+    if(Frame==460){KeysM6Radio &= Career.Radio==ERadioStation::ValleyClassics;}
+    tap(462,EKeys::O);
+    if(Frame==466){KeysM6Radio &= Career.Radio==ERadioStation::WeatherBand;}
+    tap(468,EKeys::O);
+    if(Frame==472){KeysM6Radio &= Career.Radio==ERadioStation::Off;}
+    tap(476,EKeys::J);
+    if(Frame==482){KeysM6Tabs &= ShowBoard && BoardTab==0;}
+    tap(486,EKeys::Tab);
+    if(Frame==492){KeysM6Tabs &= ShowBoard && BoardTab==1;}
+    tap(496,EKeys::Tab);
+    if(Frame==502){
+        KeysM6Tabs &= ShowBoard && BoardTab==2;
+        KeysM6Options &= Career.SteeringFeel==ESteeringFeel::Standard && !Career.UseKmh && Career.RadioVolume==3;
+        KeysM6Cash=Career.Cash;
+    }
+    tap(506,EKeys::One);
+    if(Frame==512){KeysM6Options &= Career.SteeringFeel!=ESteeringFeel::Standard;}
+    tap(516,EKeys::Two);
+    if(Frame==522){KeysM6Options &= Career.UseKmh;}
+    tap(526,EKeys::Three);
+    if(Frame==532){
+        KeysM6Options &= Career.RadioVolume==4;
+        // The Freight and Garage handlers must stay quiet on the Options tab.
+        KeysM6Options &= ShowBoard && BoardTab==2 && Career.Stage==EJobStage::None && Career.Cash==KeysM6Cash;
+    }
+    tap(536,EKeys::Tab);
+    if(Frame==542){
+        KeysM6Tabs &= ShowBoard && BoardTab==0;
+        Career.SteeringFeel=ESteeringFeel::Standard;
+        Career.UseKmh=false;
+        Career.RadioVolume=3;
+        Career.Radio=ERadioStation::Off;
+    }
+    tap(546,EKeys::Escape);
+    if(Frame==552){
+        KeysM6Tabs &= !ShowBoard && !ShowHelp;
+        const bool keysM6OK=KeysM6Radio && KeysM6Tabs && KeysM6Options;
+        KeysOK &= keysM6OK;
+        UE_LOG(LogTemp,Display,TEXT("HAUL_KEYS_M6 %s radio=%d tabs=%d options=%d"),keysM6OK?TEXT("PASS"):TEXT("FAIL"),KeysM6Radio?1:0,KeysM6Tabs?1:0,KeysM6Options?1:0);
+    }
+
+    tap(558,EKeys::Escape);
+    if(Frame==572){
         KeysOK &= ShowHelp;
         FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Controls.png"),true,false);
     }
-    tap(472,EKeys::Escape);
-    if(Frame==496){
+    tap(578,EKeys::Escape);
+    if(Frame==602){
         UE_LOG(LogTemp,Display,TEXT("HAUL_INPUT %s"),(KeysOK && !ShowHelp)?TEXT("PASS"):TEXT("FAIL"));
         FPlatformMisc::RequestExit(false);
     }
